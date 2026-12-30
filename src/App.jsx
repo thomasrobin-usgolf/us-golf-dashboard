@@ -37,7 +37,7 @@ import {
 // ============================================================================
 // CONFIGURATION SUPABASE FREE (CLIENT AUTONOME SANS DÉPENDANCE EXTERNE)
 // ============================================================================
-const DEFAULT_SUPABASE_URL = 'https://ayhzznccwqqyixjbbkff.supabase.co';
+const DEFAULT_SUPABASE_URL = 'https://nhbogfmyqmnbpjqajyif.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_lUJnNrMIbIF7mBpngzPAJQ_ihWKBfJS';
 
 function getSavedSupabaseConfig() {
