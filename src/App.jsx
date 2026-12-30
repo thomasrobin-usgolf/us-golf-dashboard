@@ -73,7 +73,7 @@ function createLiteSupabaseClient(getConfig) {
         if (!url || !anonKey) {
           return {
             data: { session: null },
-            error: { message: 'Clé Anon Supabase manquante. Renseignez-la dans la configuration Supabase ci-dessous ou utilisez le Mode Démo.' }
+            error: { message: 'Clé Anon Supabase manquante. Renseignez-la dans la configuration Supabase ci-dessous.' }
           };
         }
         try {
@@ -101,6 +101,55 @@ function createLiteSupabaseClient(getConfig) {
       async signOut() {
         currentSession = null;
         return { error: null };
+      },
+      async resetPasswordForEmail(email, { redirectTo } = {}) {
+        const { url, anonKey } = getConfig();
+        if (!url || !anonKey) {
+          return { error: { message: 'Clé Anon Supabase manquante.' } };
+        }
+        try {
+          const qs = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
+          const res = await fetch(`${url}/auth/v1/recover${qs}`, {
+            method: 'POST',
+            headers: {
+              apikey: anonKey,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ email })
+          });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            return { error: { message: errData.error_description || errData.msg || 'Impossible d’envoyer l’e-mail de réinitialisation.' } };
+          }
+          return { error: null };
+        } catch (err) {
+          return { error: { message: err.message } };
+        }
+      },
+      async updateUser({ password }, recoveryToken) {
+        const { url, anonKey } = getConfig();
+        const token = recoveryToken || currentSession?.access_token;
+        if (!url || !anonKey || !token) {
+          return { error: { message: 'Session de réinitialisation invalide ou expirée.' } };
+        }
+        try {
+          const res = await fetch(`${url}/auth/v1/user`, {
+            method: 'PUT',
+            headers: {
+              apikey: anonKey,
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ password })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return { error: { message: data.error_description || data.msg || 'Erreur lors de la mise à jour du mot de passe.' } };
+          }
+          return { data, error: null };
+        } catch (err) {
+          return { error: { message: err.message } };
+        }
       }
     },
     from(table) {
@@ -233,7 +282,7 @@ function computeConsignmentSplit(salePriceCents) {
 const supabase = createLiteSupabaseClient(getSavedSupabaseConfig);
 
 // ============================================================================
-// CONSTANTES MÉTIER & DONNÉES DE DÉMONSTRATION
+// CONSTANTES MÉTIER & RÉFÉRENTIEL DES 6 POINTS DE VENTE
 // ============================================================================
 const CATEGORIES = ['Club', 'Chaussures', 'Sac', 'Technologie', 'Chariot', 'Atelier', 'Vêtements', 'Accessoires'];
 
@@ -248,6 +297,9 @@ const STATUSES = [
 ];
 
 const FITTING_STATUSES = ['Prévu', 'Réalisé', 'Converti en commande', 'Annulé'];
+const CONSIGNMENT_STATUSES = ['En vitrine', 'Vendu (à reverser)', 'Reversé / Clôturé', 'Restitué'];
+const LOAN_STATUSES = ['Prêté en cours', 'En retard', 'Restitué'];
+const TRANSFER_STATUSES = ['Demandé', 'Expédié', 'Reçu en magasin', 'Annulé'];
 
 const FITTING_SLOTS = ['10:00', '11:00', '12:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
 
@@ -354,765 +406,13 @@ const QUICK_ACCESS_ACCOUNTS = [
   { id: 'direction', city: 'Direction', label: 'Direction Réseau (6 sites)', email: 'direction@usgolf.fr', isDirector: true }
 ];
 
-const DEMO_STORES = [
+const NETWORK_STORES = [
   { id: 'bordeaux', name: 'US Golf Bordeaux', city: 'Bordeaux', pin_code: '2026' },
   { id: 'paris', name: 'US Golf Paris', city: 'Paris', pin_code: '2026' },
   { id: 'cannes', name: 'US Golf Cannes', city: 'Cannes', pin_code: '2026' },
   { id: 'toulouse', name: 'US Golf Toulouse', city: 'Toulouse', pin_code: '2026' },
   { id: 'lyon', name: 'US Golf Lyon', city: 'Lyon', pin_code: '2026' },
   { id: 'graves-sauternais', name: 'ProShop Graves & Sauternais', city: 'Graves', pin_code: '2026' }
-];
-
-const DEMO_ORDERS = [
-  // --- BORDEAUX ---
-  {
-    id: 'demo-ord-1',
-    store_id: 'bordeaux',
-    date: '2026-12-02',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Ping',
-    client: 'DUFOUR MARC',
-    phone: '0614253647',
-    email: 'marc.dufour@exemple.fr',
-    product: 'SÉRIE PING G430 5-PW ACIER AWT 2.0 R',
-    total: 99900,
-    deposit: 30000,
-    status: 'Reçue',
-    due: '2026-12-11',
-    notes: 'Réglage lie +1° bleu confirmé par fitting',
-    items: [
-      {
-        name: 'Série Ping G430 5-PW',
-        qty: 1,
-        status: 'Reçue',
-        fit: { shaft: 'AWT 2.0', flex: 'R', length: 'Standard', grip: 'Golf Pride Tour Velvet' }
-      }
-    ],
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-ord-2',
-    store_id: 'bordeaux',
-    date: '2026-12-03',
-    kind: 'SAV',
-    category: 'Technologie',
-    supplier: 'Bushnell',
-    client: 'LAURENT SOPHIE',
-    phone: '0688412290',
-    email: 'sophie.laurent@exemple.fr',
-    product: 'TÉLÉMÈTRE PRO X3+ (ÉCRAN DÉFAILLANT)',
-    total: 0,
-    deposit: 0,
-    status: 'Commandée',
-    due: '2026-12-16',
-    notes: 'RMA Bushnell #FR-88412 envoyé',
-    items: [],
-    updated_by: 'Benjamin'
-  },
-  {
-    id: 'demo-ord-3',
-    store_id: 'bordeaux',
-    date: '2026-12-04',
-    kind: 'Devis client',
-    category: 'Chariot',
-    supplier: 'JuCad',
-    client: 'BERNARD PHILIPPE',
-    phone: '0645129833',
-    email: 'p.bernard33@exemple.fr',
-    product: 'CHARIOT JUCAD TITAN + FREIN + PORTE-PARAPLUIE',
-    total: 429000,
-    deposit: 0,
-    status: 'À commander',
-    due: '2026-12-14',
-    notes: 'Devis remis en magasin - attente accord client',
-    items: [],
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-ord-6',
-    store_id: 'bordeaux',
-    date: '2026-11-18',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Titleist',
-    client: 'CASTEX LAURENT',
-    phone: '0611223344',
-    email: 'laurent.castex33@exemple.fr',
-    product: 'SÉRIE T200 5-PW + 3 WEDGES VOKEY SM10',
-    total: 184000,
-    deposit: 184000,
-    status: 'Remise au client',
-    due: '2026-11-28',
-    notes: 'Suite fitting Quentin - Soldé en caisse',
-    items: [],
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-ord-7',
-    store_id: 'bordeaux',
-    date: '2026-10-14',
-    kind: 'Commande',
-    category: 'Chariot',
-    supplier: 'Motocaddy',
-    client: 'PERRIN GENEVIÈVE',
-    phone: '0698765432',
-    email: 'g.perrin@exemple.fr',
-    product: 'CHARIOT M7 GPS REMOTE LITHIUM',
-    total: 149900,
-    deposit: 149900,
-    status: 'Remise au client',
-    due: '2026-10-22',
-    notes: 'Livré et paramétré en magasin',
-    items: [],
-    updated_by: 'Benjamin'
-  },
-  {
-    id: 'demo-ord-8',
-    store_id: 'bordeaux',
-    date: '2026-12-07',
-    kind: 'Commande',
-    category: 'Atelier',
-    supplier: 'Golf Pride',
-    client: 'MOREAU JULIEN',
-    phone: '0622849103',
-    email: 'julien.moreau@exemple.fr',
-    product: 'REGRIPPING COMPLET 13 CLUBS MCC PLUS4 MIDSIZE',
-    total: 24500,
-    deposit: 24500,
-    status: 'Client prévenu',
-    due: '2026-12-10',
-    notes: 'Atelier terminé, prêt pour retrait',
-    items: [],
-    updated_by: 'Benjamin'
-  },
-
-  // --- PARIS ---
-  {
-    id: 'demo-ord-4',
-    store_id: 'paris',
-    date: '2026-12-01',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Titleist',
-    client: 'MERCIER ANTOINE',
-    phone: '0650918273',
-    email: 'a.mercier@exemple.fr',
-    product: 'DRIVER GT2 10° TENSEI 1K BLUE 55 S',
-    total: 64900,
-    deposit: 20000,
-    status: 'Client prévenu',
-    due: '2026-12-10',
-    notes: 'SMS envoyé ce matin',
-    items: [],
-    updated_by: 'Thomas'
-  },
-  {
-    id: 'demo-ord-9',
-    store_id: 'paris',
-    date: '2026-12-05',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'TaylorMade',
-    client: 'DE LA ROCHE HUGUES',
-    phone: '0607182930',
-    email: 'h.delaroche@exemple.fr',
-    product: 'SÉRIE P790 4-PW + DRIVER QI10 LS VENTUS BLACK 6X',
-    total: 229000,
-    deposit: 80000,
-    status: 'Commandée',
-    due: '2026-12-18',
-    notes: 'Montage custom TaylorMade UK',
-    items: [
-      {
-        name: 'Série P790 + Driver Qi10 LS',
-        qty: 1,
-        status: 'Commandée',
-        fit: { shaft: 'Dynamic Gold 120 X100', flex: 'X', length: '+0.5"', grip: 'Z-Grip Cord' }
-      }
-    ],
-    updated_by: 'Thomas'
-  },
-  {
-    id: 'demo-ord-10',
-    store_id: 'paris',
-    date: '2026-11-12',
-    kind: 'Commande',
-    category: 'Technologie',
-    supplier: 'Garmin',
-    client: 'LEFEBVRE VALÉRIE',
-    phone: '0644556677',
-    email: 'v.lefebvre@exemple.fr',
-    product: 'MONTRE APPROACH S70 47MM + CAPTEURS CT10',
-    total: 94900,
-    deposit: 94900,
-    status: 'Remise au client',
-    due: '2026-11-18',
-    notes: 'Soldé en caisse',
-    items: [],
-    updated_by: 'Sarah'
-  },
-  {
-    id: 'demo-ord-11',
-    store_id: 'paris',
-    date: '2026-09-25',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Mizuno',
-    client: 'FONTAINE MAXIME',
-    phone: '0619283746',
-    email: 'm.fontaine@exemple.fr',
-    product: 'SÉRIE MIZUNO PRO 243 4-PW PROJECT X 6.0',
-    total: 158000,
-    deposit: 158000,
-    status: 'Remise au client',
-    due: '2026-10-08',
-    notes: 'Fitting TrackMan Paris',
-    items: [],
-    updated_by: 'Thomas'
-  },
-
-  // --- CANNES ---
-  {
-    id: 'demo-ord-12',
-    store_id: 'cannes',
-    date: '2026-12-04',
-    kind: 'Commande',
-    category: 'Chariot',
-    supplier: 'JuCad',
-    client: 'ROSSI ALESSANDRO',
-    phone: '0678901234',
-    email: 'a.rossi@exemple.fr',
-    product: 'CHARIOT JUCAD CARBON TRAVEL + SAC STAFF',
-    total: 465000,
-    deposit: 150000,
-    status: 'Reçue',
-    due: '2026-12-12',
-    notes: 'Chariot monté et chargé en réserve Cannes',
-    items: [],
-    updated_by: 'Alexandre'
-  },
-  {
-    id: 'demo-ord-13',
-    store_id: 'cannes',
-    date: '2026-11-22',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Callaway',
-    client: 'BEAUMONT CHANTAL',
-    phone: '0632145698',
-    email: 'c.beaumont@exemple.fr',
-    product: 'PACK COMPLET PARADYM AI SMOKE MAX FAST LADY',
-    total: 249000,
-    deposit: 249000,
-    status: 'Remise au client',
-    due: '2026-11-30',
-    notes: 'Remis avant départ stage Maroc',
-    items: [],
-    updated_by: 'Alexandre'
-  },
-  {
-    id: 'demo-ord-14',
-    store_id: 'cannes',
-    date: '2026-12-06',
-    kind: 'Commande',
-    category: 'Vêtements',
-    supplier: 'Under Armour',
-    client: 'GOLF CLUB DE MOUGINS (CORPORATE)',
-    phone: '0493001122',
-    email: 'proshop@mougins-exemple.fr',
-    product: 'DOTATION 24 POLOS BRODÉS ÉQUIPE',
-    total: 168000,
-    deposit: 50000,
-    status: 'En reliquat',
-    due: '2026-12-20',
-    notes: 'Broderie poitrine en cours',
-    items: [],
-    updated_by: 'Alexandre'
-  },
-
-  // --- TOULOUSE ---
-  {
-    id: 'demo-ord-15',
-    store_id: 'toulouse',
-    date: '2026-12-03',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Ping',
-    client: 'FABRE SÉBASTIEN',
-    phone: '0654321098',
-    email: 'seb.fabre31@exemple.fr',
-    product: 'DRIVER G430 MAX 10K + BOIS 3 + HYBRIDE 4',
-    total: 132000,
-    deposit: 40000,
-    status: 'Reçue',
-    due: '2026-12-11',
-    notes: 'Reste 920 € à encaisser au retrait',
-    items: [],
-    updated_by: 'Julien'
-  },
-  {
-    id: 'demo-ord-16',
-    store_id: 'toulouse',
-    date: '2026-10-28',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Srixon / Cleveland',
-    client: 'DELMAS CHRISTOPHE',
-    phone: '0612983476',
-    email: 'c.delmas@exemple.fr',
-    product: 'SÉRIE SRIXON ZX5 MKII 5-PW + 2 WEDGES RTX6',
-    total: 139000,
-    deposit: 139000,
-    status: 'Remise au client',
-    due: '2026-11-06',
-    notes: 'Soldé en caisse Toulouse',
-    items: [],
-    updated_by: 'Julien'
-  },
-  {
-    id: 'demo-ord-17',
-    store_id: 'toulouse',
-    date: '2026-12-07',
-    kind: 'SAV',
-    category: 'Chariot',
-    supplier: 'Powakaddy',
-    client: 'MARTY JEAN-LUC',
-    phone: '0687654321',
-    email: 'jl.marty@exemple.fr',
-    product: 'BATTERIE PLUG N PLAY 36 TROUS (PRISE EN CHARGE GARANTIE)',
-    total: 0,
-    deposit: 0,
-    status: 'Commandée',
-    due: '2026-12-17',
-    notes: 'N° série envoyé à Powakaddy France',
-    items: [],
-    updated_by: 'Julien'
-  },
-
-  // --- LYON ---
-  {
-    id: 'demo-ord-5',
-    store_id: 'lyon',
-    date: '2026-11-29',
-    kind: 'Commande',
-    category: 'Chaussures',
-    supplier: 'FootJoy',
-    client: 'ROUSSEAU CLAIRE',
-    phone: '0671234567',
-    email: 'claire.rousseau@exemple.fr',
-    product: 'CHAUSSURES PREMIERE SERIES BLANC/MARINE T.39',
-    total: 23900,
-    deposit: 23900,
-    status: 'Remise au client',
-    due: '2026-12-03',
-    notes: 'Soldé en caisse',
-    items: [],
-    updated_by: 'Camille'
-  },
-  {
-    id: 'demo-ord-18',
-    store_id: 'lyon',
-    date: '2026-12-04',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Cobra',
-    client: 'GIRARD NICOLAS',
-    phone: '0623456789',
-    email: 'n.girard69@exemple.fr',
-    product: 'SÉRIE DARKSPEED 5-GW + DRIVER DARKSPEED X',
-    total: 149000,
-    deposit: 50000,
-    status: 'Client prévenu',
-    due: '2026-12-10',
-    notes: 'Matériel arrivé, client passe vendredi 17h',
-    items: [],
-    updated_by: 'Camille'
-  },
-  {
-    id: 'demo-ord-19',
-    store_id: 'lyon',
-    date: '2026-08-19',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Titleist',
-    client: 'BLANC ÉDOUARD',
-    phone: '0699887766',
-    email: 'e.blanc@exemple.fr',
-    product: 'PUTTER SCOTTY CAMERON SUPER SELECT NEWPORT 2 34"',
-    total: 47900,
-    deposit: 47900,
-    status: 'Remise au client',
-    due: '2026-08-25',
-    notes: 'Soldé en caisse',
-    items: [],
-    updated_by: 'Camille'
-  },
-
-  // --- PROSHOP GRAVES & SAUTERNAIS ---
-  {
-    id: 'demo-ord-20',
-    store_id: 'graves-sauternais',
-    date: '2026-12-05',
-    kind: 'Commande',
-    category: 'Sac',
-    supplier: 'Sun Mountain',
-    client: 'LARTIGUE HENRI',
-    phone: '0641526374',
-    email: 'h.lartigue@exemple.fr',
-    product: 'SAC CHARIOT H2NO LITE WATERPROOF NOIR/VERT',
-    total: 34900,
-    deposit: 10000,
-    status: 'Reçue',
-    due: '2026-12-12',
-    notes: 'En réserve ProShop Graves',
-    items: [],
-    updated_by: 'Nicolas'
-  },
-  {
-    id: 'demo-ord-21',
-    store_id: 'graves-sauternais',
-    date: '2026-11-08',
-    kind: 'Commande',
-    category: 'Club',
-    supplier: 'Ping',
-    client: 'DUCOURNAU FRANÇOIS',
-    phone: '0674859612',
-    email: 'f.ducournau@exemple.fr',
-    product: 'WEDGES GLIDE 4.0 52° & 58° + PUTTER ANSER',
-    total: 61900,
-    deposit: 61900,
-    status: 'Remise au client',
-    due: '2026-11-15',
-    notes: 'Membre club Graves',
-    items: [],
-    updated_by: 'Nicolas'
-  }
-];
-
-const DEMO_FITTINGS = [
-  {
-    id: 'demo-fit-1',
-    store_id: 'bordeaux',
-    event_kind: 'fitting',
-    date: '2026-12-10',
-    time_slot: '10:00',
-    fitter: 'Quentin',
-    client: 'MOREAU JULIEN',
-    phone: '0622849103',
-    email: 'julien.moreau@exemple.fr',
-    brand: 'Ping',
-    club_type: 'Fitting Série de fers (1h)',
-    status: 'Prévu',
-    notes: 'Index 11.4 - Recherche gain de dispersion'
-  },
-  {
-    id: 'demo-fit-2',
-    store_id: 'bordeaux',
-    event_kind: 'fitting',
-    date: '2026-12-10',
-    time_slot: '14:00',
-    fitter: 'Benjamin',
-    client: 'GARNIER NICOLAS',
-    phone: '0633194857',
-    email: 'n.garnier@exemple.fr',
-    brand: 'TaylorMade',
-    club_type: 'Fitting Driver & Bois de parcours (45 min)',
-    status: 'Réalisé',
-    notes: 'Qi10 Max 10.5° Ventus TR Blue 6S validé'
-  },
-  {
-    id: 'demo-fit-3',
-    store_id: 'bordeaux',
-    event_kind: 'demonstration',
-    date: '2026-12-12',
-    time_slot: '10:00 - 18:00',
-    fitter: 'Tech Rep Titleist',
-    client: 'JOURNÉE DÉMO TITLEIST GT & VOKEY',
-    phone: '0556000000',
-    email: '',
-    brand: 'Titleist',
-    club_type: 'Toute la gamme',
-    status: 'Prévu',
-    notes: 'Créneaux 45 min sur TrackMan'
-  },
-  {
-    id: 'demo-fit-4',
-    store_id: 'bordeaux',
-    event_kind: 'fitting',
-    date: '2026-11-16',
-    time_slot: '11:00',
-    fitter: 'Quentin',
-    client: 'CASTEX LAURENT',
-    phone: '0611223344',
-    email: 'laurent.castex33@exemple.fr',
-    brand: 'Titleist',
-    club_type: 'Fitting Sac Complet TrackMan (1h30)',
-    status: 'Converti en commande',
-    notes: 'Commande T200 + Vokey SM10 passée'
-  },
-  {
-    id: 'demo-fit-5',
-    store_id: 'paris',
-    event_kind: 'fitting',
-    date: '2026-12-11',
-    time_slot: '15:00',
-    fitter: 'Thomas',
-    client: 'DE LA ROCHE HUGUES',
-    phone: '0607182930',
-    email: 'h.delaroche@exemple.fr',
-    brand: 'TaylorMade',
-    club_type: 'Fitting Sac Complet TrackMan (1h30)',
-    status: 'Converti en commande',
-    notes: 'Séance 60 € déduite de la commande P790'
-  },
-  {
-    id: 'demo-fit-6',
-    store_id: 'paris',
-    event_kind: 'fitting',
-    date: '2026-12-14',
-    time_slot: '10:00',
-    fitter: 'Sarah',
-    client: 'VANDENBERGHE ARTHUR',
-    phone: '0661728394',
-    email: 'a.vandenberghe@exemple.fr',
-    brand: 'Mizuno',
-    club_type: 'Fitting Série de fers (1h)',
-    status: 'Prévu',
-    notes: 'Réservé en ligne via le site web US Golf'
-  },
-  {
-    id: 'demo-fit-7',
-    store_id: 'cannes',
-    event_kind: 'fitting',
-    date: '2026-12-13',
-    time_slot: '11:00',
-    fitter: 'Alexandre',
-    client: 'BERTIN FRANÇOISE',
-    phone: '0615263748',
-    email: 'f.bertin06@exemple.fr',
-    brand: 'Callaway',
-    club_type: 'Fitting Driver & Bois de parcours (45 min)',
-    status: 'Prévu',
-    notes: 'Séance payée en ligne (60 €)'
-  },
-  {
-    id: 'demo-fit-8',
-    store_id: 'lyon',
-    event_kind: 'fitting',
-    date: '2026-12-03',
-    time_slot: '16:00',
-    fitter: 'Camille',
-    client: 'GIRARD NICOLAS',
-    phone: '0623456789',
-    email: 'n.girard69@exemple.fr',
-    brand: 'Cobra',
-    club_type: 'Fitting Série de fers (1h)',
-    status: 'Converti en commande',
-    notes: 'Commande Darkspeed validée'
-  },
-  {
-    id: 'demo-fit-9',
-    store_id: 'toulouse',
-    event_kind: 'fitting',
-    date: '2026-12-15',
-    time_slot: '14:00',
-    fitter: 'Julien',
-    client: 'LACROIX MATHIEU',
-    phone: '0681927364',
-    email: 'm.lacroix31@exemple.fr',
-    brand: 'Ping',
-    club_type: 'Fitting Wedges & Petit jeu (45 min)',
-    status: 'Prévu',
-    notes: 'Test bounce S159'
-  }
-];
-
-const DEMO_CONSIGNMENTS = [
-  {
-    id: 'demo-cons-1',
-    store_id: 'bordeaux',
-    date: '2026-11-20',
-    status: 'En vitrine',
-    client: 'LHERMITTE PATRICK',
-    phone: '0619482736',
-    email: 'p.lhermitte@exemple.fr',
-    brand: 'Titleist',
-    product: 'SÉRIE T150 4-PW PROJECT X 6.0',
-    category: 'Club',
-    condition: 'Excellent état',
-    sale_price: 75000,
-    commission_amount: 7500,
-    client_payout: 67500,
-    payout_method: 'Avoir magasin',
-    notes: 'Grips Golf Pride MCC neufs',
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-cons-2',
-    store_id: 'bordeaux',
-    date: '2026-11-15',
-    status: 'Vendu (à reverser)',
-    client: 'DELACROIX HÉLÈNE',
-    phone: '0682736455',
-    email: 'helene.delacroix@exemple.fr',
-    brand: 'Ping',
-    product: 'DRIVER G425 MAX 10.5° ALTA CB 55 R',
-    category: 'Club',
-    condition: 'Très bon état',
-    sale_price: 25000,
-    commission_amount: 3800,
-    client_payout: 21200,
-    payout_method: 'Virement bancaire',
-    notes: 'Vendu en caisse le 03/12',
-    updated_by: 'Benjamin'
-  },
-  {
-    id: 'demo-cons-3',
-    store_id: 'paris',
-    date: '2026-11-10',
-    status: 'En vitrine',
-    client: 'MOREL STÉPHANE',
-    phone: '0655443322',
-    email: 's.morel75@exemple.fr',
-    brand: 'Scotty Cameron / Titleist',
-    product: 'PUTTER PHANTOM X 5.5 34" AVEC HOUSSE',
-    category: 'Club',
-    condition: 'Comme neuf',
-    sale_price: 34000,
-    commission_amount: 5100,
-    client_payout: 28900,
-    payout_method: 'Avoir magasin',
-    notes: 'Achat Phantom 7.5 neuf en parallèle',
-    updated_by: 'Thomas'
-  },
-  {
-    id: 'demo-cons-4',
-    store_id: 'lyon',
-    date: '2026-10-29',
-    status: 'Reversé / Clôturé',
-    client: 'CHEVALLIER ROMAIN',
-    phone: '0610203040',
-    email: 'r.chevallier@exemple.fr',
-    brand: 'TaylorMade',
-    product: 'SÉRIE STEALTH 5-PW KBS MAX MT85 R',
-    category: 'Club',
-    condition: 'Bon état',
-    sale_price: 49000,
-    commission_amount: 4900,
-    client_payout: 44100,
-    payout_method: 'Avoir magasin',
-    notes: 'Avoir crédité sur commande Darkspeed',
-    updated_by: 'Camille'
-  }
-];
-
-const CONSIGNMENT_STATUSES = ['En vitrine', 'Vendu (à reverser)', 'Reversé / Clôturé', 'Restitué'];
-const LOAN_STATUSES = ['Prêté en cours', 'En retard', 'Restitué'];
-const TRANSFER_STATUSES = ['Demandé', 'Expédié', 'Reçu en magasin', 'Annulé'];
-
-const DEMO_LOANS = [
-  {
-    id: 'demo-loan-1',
-    store_id: 'bordeaux',
-    date_out: '2026-12-01',
-    date_due: '2026-12-05',
-    status: 'Prêté en cours',
-    client: 'MOREAU JULIEN',
-    phone: '0622849103',
-    brand: 'Ping',
-    product: 'DRIVER PING G430 MAX 10K 10.5° TOUR 2.0 CHROME R',
-    deposit_note: 'Empreinte CB 500 €',
-    notes: 'Test parcours Golf du Médoc',
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-loan-2',
-    store_id: 'bordeaux',
-    date_out: '2026-12-07',
-    date_due: '2026-12-13',
-    status: 'Prêté en cours',
-    client: 'VALLET CLAIRE',
-    phone: '0677120944',
-    brand: 'TaylorMade',
-    product: 'BOIS 3 QI10 MAX 16° VENTUS TR BLUE 5R',
-    deposit_note: 'Pièce identité vérifiée',
-    notes: '',
-    updated_by: 'Benjamin'
-  },
-  {
-    id: 'demo-loan-3',
-    store_id: 'toulouse',
-    date_out: '2026-12-06',
-    date_due: '2026-12-12',
-    status: 'Prêté en cours',
-    client: 'LACROIX MATHIEU',
-    phone: '0681927364',
-    brand: 'Titleist',
-    product: 'DRIVER GT3 9° TENSEI 1K BLACK 65 S',
-    deposit_note: 'Empreinte CB 600 €',
-    notes: 'Compétition dimanche à Palmola',
-    updated_by: 'Julien'
-  },
-  {
-    id: 'demo-loan-4',
-    store_id: 'cannes',
-    date_out: '2026-11-28',
-    date_due: '2026-12-02',
-    status: 'Restitué',
-    client: 'ROSSI ALESSANDRO',
-    phone: '0678901234',
-    brand: 'Callaway',
-    product: 'PUTTER ODYSSEY AI-ONE JAILBIRD MINI 34"',
-    deposit_note: 'Client fidèle',
-    notes: 'Restitué en parfait état',
-    updated_by: 'Alexandre'
-  }
-];
-
-const DEMO_TRANSFERS = [
-  {
-    id: 'demo-trf-1',
-    date: '2026-12-06',
-    from_store_id: 'lyon',
-    to_store_id: 'bordeaux',
-    status: 'Expédié',
-    client: 'DUFOUR MARC',
-    phone: '0614253647',
-    brand: 'Titleist',
-    product: 'WEDGE VOKEY SM10 56.10S TOUR CHROME',
-    tracking_number: '6A489201442FR',
-    notes: 'Besoin client avant samedi',
-    updated_by: 'Camille'
-  },
-  {
-    id: 'demo-trf-2',
-    date: '2026-12-08',
-    from_store_id: 'paris',
-    to_store_id: 'bordeaux',
-    status: 'Demandé',
-    client: 'STOCK MAGASIN',
-    phone: '',
-    brand: 'FootJoy',
-    product: 'CHAUSSURES PRO/SLX BLANC/MARINE T.43',
-    tracking_number: '',
-    notes: 'Réassort vitrine Bordeaux',
-    updated_by: 'Quentin'
-  },
-  {
-    id: 'demo-trf-3',
-    date: '2026-12-05',
-    from_store_id: 'bordeaux',
-    to_store_id: 'graves-sauternais',
-    status: 'Reçu en magasin',
-    client: 'LARTIGUE HENRI',
-    phone: '0641526374',
-    brand: 'Bushnell',
-    product: 'TÉLÉMÈTRE TOUR V6 SHIFT',
-    tracking_number: 'Navette interne',
-    notes: 'Remis au ProShop Graves',
-    updated_by: 'Nicolas'
-  }
 ];
 
 function formatEur(cents) {
@@ -1128,7 +428,7 @@ function toCents(eurStr) {
 }
 
 // ============================================================================
-// COMPOSANT PRINCIPAL
+// COMPOSANT PRINCIPAL (VERSION PRODUCTION)
 // ============================================================================
 export default function App() {
   // Authentification & Profil
@@ -1136,7 +436,6 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [stores, setStores] = useState([]);
   const [selectedStoreId, setSelectedStoreId] = useState('ALL');
-  const [isDemoMode, setIsDemoMode] = useState(false);
 
   // Formulaire de connexion
   const [loginEmail, setLoginEmail] = useState('bordeaux@usgolf.fr');
@@ -1147,6 +446,99 @@ export default function App() {
   const [sbAnonKeyInput, setSbAnonKeyInput] = useState(() => getSavedSupabaseConfig().anonKey);
   const [showSbConfig, setShowSbConfig] = useState(() => !getSavedSupabaseConfig().anonKey);
   const [pinVerifiedStoreId, setPinVerifiedStoreId] = useState('');
+
+  // Mot de passe oublié & réinitialisation
+  const [authView, setAuthView] = useState('login'); // 'login' | 'forgot' | 'reset'
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSent, setResetSent] = useState(false);
+  const [recoveryToken, setRecoveryToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetStatusMsg, setResetStatusMsg] = useState('');
+
+  // Détection automatique du lien de réinitialisation Supabase (#access_token=...&type=recovery)
+  useEffect(() => {
+    try {
+      const hash = window.location.hash || '';
+      if (hash.includes('type=recovery') && hash.includes('access_token=')) {
+        const params = new URLSearchParams(hash.replace(/^#/, ''));
+        const token = params.get('access_token');
+        if (token) {
+          setRecoveryToken(token);
+          setAuthView('reset');
+        }
+      }
+    } catch {
+      // Ignorer
+    }
+  }, []);
+
+  const handleRequestPasswordReset = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+    setResetStatusMsg('');
+    if (!resetEmail.trim()) {
+      setLoginError('Veuillez saisir votre adresse e-mail magasin.');
+      return;
+    }
+    setAuthLoading(true);
+    const redirectTo = `${window.location.origin}${window.location.pathname}`;
+    const { error } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), { redirectTo });
+    setAuthLoading(false);
+    if (error) {
+      setLoginError(error.message);
+      return;
+    }
+    setResetSent(true);
+    setResetStatusMsg(`Un lien de réinitialisation a été envoyé à ${resetEmail.trim()}. Vérifiez votre boîte mail (et les spams).`);
+  };
+
+  const handleUpdatePassword = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+    setResetStatusMsg('');
+    if (newPassword.length < 6) {
+      setLoginError('Le mot de passe doit contenir au moins 6 caractères.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setLoginError('Les deux mots de passe ne correspondent pas.');
+      return;
+    }
+    setAuthLoading(true);
+    const { error } = await supabase.auth.updateUser({ password: newPassword }, recoveryToken);
+    setAuthLoading(false);
+    if (error) {
+      setLoginError(error.message);
+      return;
+    }
+    // Nettoyer le hash d'URL après succès
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      // Ignorer
+    }
+    setRecoveryToken('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setLoginPassword('');
+    setAuthView('login');
+    notify('Mot de passe mis à jour avec succès ! Vous pouvez vous connecter.');
+  };
+
+  // Mails clients & HubSpot
+  const [clientSearch, setClientSearch] = useState('');
+  const [onlyWithEmail, setOnlyWithEmail] = useState(false);
+  const [hubspotWebhookUrl, setHubspotWebhookUrl] = useState(
+    () => localStorage.getItem('usgolf_hubspot_webhook') || ''
+  );
+  const [syncingHubspot, setSyncingHubspot] = useState(false);
+
+  // Dépôt-vente
+  const [consignmentSearch, setConsignmentSearch] = useState('');
+  const [consignmentStatusFilter, setConsignmentStatusFilter] = useState('Tous');
+  const [editingConsignment, setEditingConsignment] = useState(null);
+  const [isNewConsignment, setIsNewConsignment] = useState(false);
 
   // Données métier
   const [orders, setOrders] = useState([]);
@@ -1164,11 +556,13 @@ export default function App() {
   const [kindFilter, setKindFilter] = useState('Tous');
   const [categoryFilter, setCategoryFilter] = useState('Toutes');
   const [collaboratorFilter, setCollaboratorFilter] = useState('Tous');
+
+  // Bilan & Historique Annuel
   const [annualYearFilter, setAnnualYearFilter] = useState(() => String(new Date().getFullYear()));
   const [annualStatusFilter, setAnnualStatusFilter] = useState('Tous');
   const [annualSearch, setAnnualSearch] = useState('');
 
-  // Fournisseurs personnalisés
+  // Fournisseurs personnalisés & e-mails fournisseurs
   const [customSuppliers, setCustomSuppliers] = useState(() => {
     try {
       const saved = localStorage.getItem('usgolf_custom_suppliers');
@@ -1177,6 +571,8 @@ export default function App() {
       return [];
     }
   });
+  const [isAddingSupplier, setIsAddingSupplier] = useState(false);
+  const [newSupplierInput, setNewSupplierInput] = useState('');
   const [supplierEmails, setSupplierEmails] = useState(() => {
     try {
       const saved = localStorage.getItem('usgolf_supplier_emails');
@@ -1185,8 +581,6 @@ export default function App() {
       return {};
     }
   });
-  const [isAddingSupplier, setIsAddingSupplier] = useState(false);
-  const [newSupplierInput, setNewSupplierInput] = useState('');
   const [supplierEmailModal, setSupplierEmailModal] = useState(null);
 
   // Calendrier & Liste Fittings
@@ -1196,64 +590,58 @@ export default function App() {
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
   const [fittingKindFilter, setFittingKindFilter] = useState('Tous');
-  const [storeFittingPolicies, setStoreFittingPolicies] = useState(() => {
-    try {
-      const saved = localStorage.getItem('usgolf_store_fitting_policies');
-      return saved ? { ...DEFAULT_STORE_FITTING_POLICIES, ...JSON.parse(saved) } : DEFAULT_STORE_FITTING_POLICIES;
-    } catch {
-      return DEFAULT_STORE_FITTING_POLICIES;
-    }
-  });
-  const [showFittingPricingModal, setShowFittingPricingModal] = useState(false);
 
-  // Page publique de réservation en ligne (remplacement Acuity)
+  // Page publique de réservation Fitting & Espace Client
   const [isPublicBookingView, setIsPublicBookingView] = useState(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.get('booking') === '1' || window.location.hash === '#booking';
+      return params.get('booking') === '1';
     } catch {
       return false;
     }
   });
-  const [showBookingShareModal, setShowBookingShareModal] = useState(false);
+  const [publicTab, setPublicTab] = useState('book'); // 'book' | 'manage'
   const [publicBookingsCache, setPublicBookingsCache] = useState([]);
   const [loadingPublicSlots, setLoadingPublicSlots] = useState(false);
   const [publicBookingConfirmed, setPublicBookingConfirmed] = useState(null);
-  const [publicForm, setPublicForm] = useState(() => {
-    let defaultStore = 'bordeaux';
+  const [showBookingShareModal, setShowBookingShareModal] = useState(false);
+  const [showFittingPricingModal, setShowFittingPricingModal] = useState(false);
+  const [storeFittingPolicies, setStoreFittingPolicies] = useState(() => {
     try {
-      const stParam = new URLSearchParams(window.location.search).get('store');
-      if (stParam && DEMO_STORES.some((s) => s.id === stParam)) defaultStore = stParam;
+      const saved = localStorage.getItem('usgolf_store_fitting_policies');
+      return saved ? JSON.parse(saved) : DEFAULT_STORE_FITTING_POLICIES;
+    } catch {
+      return DEFAULT_STORE_FITTING_POLICIES;
+    }
+  });
+  const [publicForm, setPublicForm] = useState(() => {
+    let presetStore = 'bordeaux';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('store')) presetStore = params.get('store');
     } catch {
       // Ignorer
     }
-    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     return {
-      store_id: defaultStore,
-      club_type: FITTING_TYPES[1],
-      brand: 'Ping',
-      date: tomorrow,
+      store_id: presetStore,
+      date: new Date().toISOString().slice(0, 10),
       time_slot: '',
+      club_type: FITTING_TYPES[0],
+      brand: 'Ping',
       client: '',
       phone: '',
       email: '',
       notes: ''
     };
   });
-
-  // Mails clients & HubSpot
-  const [clientSearch, setClientSearch] = useState('');
-  const [onlyWithEmail, setOnlyWithEmail] = useState(false);
-  const [hubspotWebhookUrl, setHubspotWebhookUrl] = useState(
-    () => localStorage.getItem('usgolf_hubspot_webhook') || ''
-  );
-  const [syncingHubspot, setSyncingHubspot] = useState(false);
-
-  // Dépôt-vente
-  const [consignmentSearch, setConsignmentSearch] = useState('');
-  const [consignmentStatusFilter, setConsignmentStatusFilter] = useState('Tous');
-  const [editingConsignment, setEditingConsignment] = useState(null);
-  const [isNewConsignment, setIsNewConsignment] = useState(false);
+  const [manageEmail, setManageEmail] = useState('');
+  const [managePhone, setManagePhone] = useState('');
+  const [manageResults, setManageResults] = useState([]);
+  const [manageSearched, setManageSearched] = useState(false);
+  const [manageLoading, setManageLoading] = useState(false);
+  const [reschedulingBooking, setReschedulingBooking] = useState(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleSlot, setRescheduleSlot] = useState('');
 
   // Prêts matériel, Transferts inter-magasins & Impression PDF
   const [loanSearch, setLoanSearch] = useState('');
@@ -1282,25 +670,6 @@ export default function App() {
       return '';
     }
   });
-
-  // Auto-démarrage Mode Démo si paramètre ?demo=director ou ?demo=<storeId> dans l'URL
-  useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const demoParam = params.get('demo');
-      if (demoParam && !session && !profile) {
-        if (demoParam === 'director') {
-          startDemoMode('director', 'ALL');
-        } else {
-          const matchedStore = DEMO_STORES.find((s) => s.id === demoParam);
-          startDemoMode('store', matchedStore ? matchedStore.id : 'bordeaux');
-        }
-      }
-    } catch {
-      // Ignorer
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const notify = useCallback((message, type = 'success') => {
     setToast({ message, type });
@@ -1343,7 +712,7 @@ export default function App() {
   }, [operatorName, orders, fittings, consignments, loans, transfers]);
 
   // ============================================================================
-  // CHARGEMENT DES DONNÉES (SUPABASE FREE OU MODE DÉMO)
+  // CHARGEMENT DES DONNÉES SUPABASE
   // ============================================================================
   const loadPublicAvailability = useCallback(async () => {
     setLoadingPublicSlots(true);
@@ -1366,11 +735,11 @@ export default function App() {
         }
       }
     } catch {
-      // Fallback sur les données en mémoire / démo
+      // Ignorer en cas de coupure réseau ponctuelle
     }
-    setPublicBookingsCache(fittings.length > 0 ? fittings : DEMO_FITTINGS);
+    setPublicBookingsCache([]);
     setLoadingPublicSlots(false);
-  }, [fittings]);
+  }, []);
 
   useEffect(() => {
     if (isPublicBookingView) {
@@ -1433,13 +802,10 @@ export default function App() {
       notes: `[Réservation en ligne · ${priceLabel}]${publicForm.notes ? ` ${publicForm.notes}` : ''}`
     };
 
-    const { url, anonKey } = getSavedSupabaseConfig();
-    if (url && anonKey && !isDemoMode) {
-      const { error } = await supabase.from('fittings').insert(payload);
-      if (error) {
-        notify(`Impossible d'enregistrer le créneau : ${error.message}`, 'error');
-        return;
-      }
+    const { error } = await supabase.from('fittings').insert(payload);
+    if (error) {
+      notify(`Impossible d'enregistrer le créneau : ${error.message}`, 'error');
+      return;
     }
 
     const createdItem = {
@@ -1447,14 +813,14 @@ export default function App() {
       id: `web-fit-${Date.now()}`,
       policy: activePolicy
     };
-    setFittings((prev) => [createdItem, ...(prev.length > 0 ? prev : DEMO_FITTINGS)]);
+    setFittings((prev) => [createdItem, ...prev]);
     setPublicBookingsCache((prev) => [createdItem, ...prev]);
     setPublicBookingConfirmed(createdItem);
 
     // Pousser automatiquement le nouveau contact Fitting vers HubSpot si un webhook est configuré
     if (hubspotWebhookUrl.trim()) {
       try {
-        const stName = (stores.length > 0 ? stores : DEMO_STORES).find((s) => s.id === payload.store_id)?.name || payload.store_id;
+        const stName = (stores.length > 0 ? stores : NETWORK_STORES).find((s) => s.id === payload.store_id)?.name || payload.store_id;
         fetch(hubspotWebhookUrl.trim(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1491,33 +857,96 @@ export default function App() {
     }
   };
 
-  const startDemoMode = (role = 'director', storeId = 'bordeaux') => {
-    setIsDemoMode(true);
-    setStores(DEMO_STORES);
-    setOrders(DEMO_ORDERS);
-    setFittings(DEMO_FITTINGS);
-    setConsignments(DEMO_CONSIGNMENTS);
-    setLoans(DEMO_LOANS);
-    setTransfers(DEMO_TRANSFERS);
-    setDbError('');
-    if (role === 'director') {
-      setProfile({ id: 'demo-dir', role: 'director', store_id: null, full_name: 'Direction Réseau' });
-      setSelectedStoreId('ALL');
-      setSession({ user: { email: 'direction@usgolf.fr' } });
-    } else {
-      const storeObj = DEMO_STORES.find((s) => s.id === storeId) || DEMO_STORES[0];
-      setProfile({ id: 'demo-store', role: 'store', store_id: storeObj.id, full_name: `Équipe ${storeObj.city}` });
-      setSelectedStoreId(storeObj.id);
-      setSession({ user: { email: `${storeObj.id}@usgolf.fr` } });
+  // Recherche d'un rendez-vous client (Espace Client autonome)
+  const handleFindClientBookings = async (e) => {
+    e.preventDefault();
+    const emailClean = manageEmail.trim().toLowerCase();
+    const phoneDigits = managePhone.replace(/\D/g, '');
+    if (!emailClean) {
+      notify('Veuillez saisir votre adresse e-mail.', 'error');
+      return;
     }
-    notify('Mode Démo activé — toutes les données sont interactives.');
+    setManageLoading(true);
+    setManageSearched(true);
+    try {
+      const { url, anonKey } = getSavedSupabaseConfig();
+      let rows = [];
+      if (url && anonKey) {
+        const res = await fetch(
+          `${url}/rest/v1/fittings?select=id,store_id,date,time_slot,club_type,brand,client,phone,email,status,event_kind&email=ilike.${encodeURIComponent(
+            emailClean
+          )}&order=date.asc`,
+          {
+            headers: {
+              apikey: anonKey,
+              Authorization: `Bearer ${anonKey}`
+            }
+          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) rows = data;
+        }
+      }
+      // Fallback mémoire locale si besoin
+      if (rows.length === 0 && fittings.length > 0) {
+        rows = fittings.filter((f) => (f.email || '').trim().toLowerCase() === emailClean);
+      }
+      // Filtre optionnel sur les 4 derniers chiffres du téléphone si saisi
+      if (phoneDigits.length >= 4) {
+        const last4 = phoneDigits.slice(-4);
+        rows = rows.filter((r) => (r.phone || '').replace(/\D/g, '').endsWith(last4));
+      }
+      setManageResults(rows.filter((r) => r.event_kind !== 'demonstration'));
+    } catch {
+      notify('Impossible de rechercher vos rendez-vous pour le moment.', 'error');
+    } finally {
+      setManageLoading(false);
+    }
+  };
+
+  // Annulation d'un rendez-vous depuis l'Espace Client
+  const handleCancelClientBooking = async (booking) => {
+    const { error } = await supabase
+      .from('fittings')
+      .update({ status: 'Annulé' })
+      .eq('id', booking.id);
+    if (error) {
+      notify(`Impossible d'annuler le rendez-vous : ${error.message}`, 'error');
+      return;
+    }
+    setManageResults((prev) => prev.map((b) => (b.id === booking.id ? { ...b, status: 'Annulé' } : b)));
+    setFittings((prev) => prev.map((b) => (b.id === booking.id ? { ...b, status: 'Annulé' } : b)));
+    setPublicBookingsCache((prev) => prev.map((b) => (b.id === booking.id ? { ...b, status: 'Annulé' } : b)));
+    notify('Votre rendez-vous a bien été annulé.');
+  };
+
+  // Modification de date / créneau depuis l'Espace Client
+  const handleConfirmReschedule = async (e) => {
+    e.preventDefault();
+    if (!reschedulingBooking || !rescheduleDate || !rescheduleSlot) {
+      notify('Veuillez choisir une nouvelle date et un nouveau créneau.', 'error');
+      return;
+    }
+    const { error } = await supabase
+      .from('fittings')
+      .update({ date: rescheduleDate, time_slot: rescheduleSlot, status: 'Prévu' })
+      .eq('id', reschedulingBooking.id);
+    if (error) {
+      notify(`Impossible de déplacer le rendez-vous : ${error.message}`, 'error');
+      return;
+    }
+    const updated = { ...reschedulingBooking, date: rescheduleDate, time_slot: rescheduleSlot, status: 'Prévu' };
+    setManageResults((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    setFittings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    setPublicBookingsCache((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    setReschedulingBooking(null);
+    setRescheduleDate('');
+    setRescheduleSlot('');
+    notify('Votre rendez-vous a bien été déplacé.');
   };
 
   const refreshBusinessData = useCallback(async () => {
-    if (isDemoMode) {
-      notify('Données démo à jour.');
-      return;
-    }
     setLoadingData(true);
     setDbError('');
     try {
@@ -1544,7 +973,7 @@ export default function App() {
     } finally {
       setLoadingData(false);
     }
-  }, [isDemoMode, notify]);
+  }, []);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -1581,20 +1010,16 @@ export default function App() {
       return;
     }
 
-    setIsDemoMode(false);
     setSession(data.session);
     setProfile(profRes.data);
-    setStores(Array.isArray(storesRes.data) && storesRes.data.length > 0 ? storesRes.data : DEMO_STORES);
+    setStores(Array.isArray(storesRes.data) && storesRes.data.length > 0 ? storesRes.data : NETWORK_STORES);
     setSelectedStoreId(profRes.data.role === 'director' ? 'ALL' : profRes.data.store_id);
     setAuthLoading(false);
     await refreshBusinessData();
   };
 
   const handleLogout = async () => {
-    if (!isDemoMode) {
-      await supabase.auth.signOut();
-    }
-    setIsDemoMode(false);
+    await supabase.auth.signOut();
     setSession(null);
     setProfile(null);
     setOrders([]);
@@ -1683,7 +1108,8 @@ export default function App() {
           (o.product || '').toLowerCase().includes(q) ||
           (o.supplier || '').toLowerCase().includes(q) ||
           (o.phone || '').toLowerCase().includes(q) ||
-          (o.updated_by || '').toLowerCase().includes(q)
+          (o.updated_by || '').toLowerCase().includes(q) ||
+          (Array.isArray(o.items) && o.items[0]?.ean && String(o.items[0].ean).toLowerCase().includes(q))
         );
       }
       return true;
@@ -1909,7 +1335,7 @@ export default function App() {
   }, [stores, orders, fittings]);
 
   // ============================================================================
-  // ACTIONS MÉTIER
+  // ACTIONS MÉTIER (SUPABASE)
   // ============================================================================
   const openCreateOrder = () => {
     const defaultStore =
@@ -1937,7 +1363,7 @@ export default function App() {
       due: '',
       notes: '',
       updated_by: operatorName.trim() || '',
-      items: [{ name: '', qty: 1, status: 'À commander', fit: { shaft: '', flex: '', length: '', grip: '' } }]
+      items: [{ name: '', qty: 1, status: 'À commander', ean: '', fit: { shaft: '', flex: '', length: '', grip: '' } }]
     });
   };
 
@@ -1988,17 +1414,6 @@ export default function App() {
       updated_by: actor
     };
 
-    if (isDemoMode) {
-      if (isNewOrder) {
-        setOrders((prev) => [{ ...payload, id: `ord-${Date.now()}` }, ...prev]);
-      } else {
-        setOrders((prev) => prev.map((o) => (o.id === editingOrder.id ? { ...o, ...payload } : o)));
-      }
-      setEditingOrder(null);
-      notify('Tâche enregistrée avec succès.');
-      return;
-    }
-
     if (isNewOrder) {
       const { error } = await supabase.from('orders').insert(payload);
       if (error) {
@@ -2030,6 +1445,7 @@ export default function App() {
           .map((cfg) => (firstItem.fit[cfg.key] ? `- ${cfg.label} : ${firstItem.fit[cfg.key]}` : null))
           .filter(Boolean)
       : [];
+    const eanLine = firstItem?.ean ? `- Code EAN / Réf. interne : ${firstItem.ean}` : null;
 
     const isSav = orderObj.kind === 'SAV';
     const subject = `${isSav ? 'Demande SAV' : 'Commande'} ${storeName} — ${orderObj.product || 'Matériel'} (Réf. ${
@@ -2042,6 +1458,7 @@ export default function App() {
       '',
       `- Référence client : ${orderObj.client || 'STOCK MAGASIN'}`,
       `- Produit : ${orderObj.product || ''}`,
+      eanLine,
       `- Quantité : ${firstItem?.qty || 1}`,
       ...specLines,
       orderObj.notes ? `- Précisions : ${orderObj.notes}` : null,
@@ -2078,13 +1495,6 @@ export default function App() {
 
   const handleQuickMarkNotified = async (order) => {
     const actor = operatorName.trim() || order.updated_by || profile?.full_name || 'Équipe';
-    if (isDemoMode) {
-      setOrders((prev) =>
-        prev.map((o) => (o.id === order.id ? { ...o, status: 'Client prévenu', updated_by: actor } : o))
-      );
-      notify(`${order.client} marqué comme prévenu.`);
-      return;
-    }
     const { error } = await supabase
       .from('orders')
       .update({ status: 'Client prévenu', updated_by: actor })
@@ -2099,15 +1509,6 @@ export default function App() {
 
   const handleQuickSettleAndHandover = async (order) => {
     const actor = operatorName.trim() || order.updated_by || profile?.full_name || 'Équipe';
-    if (isDemoMode) {
-      setOrders((prev) =>
-        prev.map((o) =>
-          o.id === order.id ? { ...o, deposit: o.total, status: 'Remise au client', updated_by: actor } : o
-        )
-      );
-      notify(`Dossier ${order.client} soldé et remis.`);
-      return;
-    }
     const { error } = await supabase
       .from('orders')
       .update({ deposit: order.total, status: 'Remise au client', updated_by: actor })
@@ -2164,17 +1565,6 @@ export default function App() {
       status: editingFitting.status,
       notes: editingFitting.notes || ''
     };
-
-    if (isDemoMode) {
-      if (isNewFitting) {
-        setFittings((prev) => [{ ...payload, id: `fit-${Date.now()}` }, ...prev]);
-      } else {
-        setFittings((prev) => prev.map((f) => (f.id === editingFitting.id ? { ...f, ...payload } : f)));
-      }
-      setEditingFitting(null);
-      notify('Rendez-vous fitting enregistré.');
-      return;
-    }
 
     if (isNewFitting) {
       const { error } = await supabase.from('fittings').insert(payload);
@@ -2320,19 +1710,6 @@ export default function App() {
       updated_by: actor
     };
 
-    if (isDemoMode) {
-      if (isNewConsignment) {
-        setConsignments((prev) => [{ ...payload, id: `cons-${Date.now()}` }, ...prev]);
-      } else {
-        setConsignments((prev) =>
-          prev.map((c) => (c.id === editingConsignment.id ? { ...payload, id: editingConsignment.id } : c))
-        );
-      }
-      setEditingConsignment(null);
-      notify('Dépôt-vente enregistré.');
-      return;
-    }
-
     if (isNewConsignment) {
       const { error } = await supabase.from('consignments').insert(payload);
       if (error) {
@@ -2353,13 +1730,6 @@ export default function App() {
 
   const handleMarkConsignmentPaidOut = async (id) => {
     const actor = operatorName.trim() || profile?.full_name || 'Équipe';
-    if (isDemoMode) {
-      setConsignments((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, status: 'Reversé / Clôturé', updated_by: actor } : c))
-      );
-      notify('Reversement client clôturé.');
-      return;
-    }
     const { error } = await supabase
       .from('consignments')
       .update({ status: 'Reversé / Clôturé', updated_by: actor })
@@ -2462,17 +1832,6 @@ export default function App() {
       updated_by: actor
     };
 
-    if (isDemoMode) {
-      if (isNewLoan) {
-        setLoans((prev) => [{ ...payload, id: `loan-${Date.now()}` }, ...prev]);
-      } else {
-        setLoans((prev) => prev.map((l) => (l.id === editingLoan.id ? { ...payload, id: editingLoan.id } : l)));
-      }
-      setEditingLoan(null);
-      notify('Prêt de matériel enregistré.');
-      return;
-    }
-
     if (isNewLoan) {
       const { error } = await supabase.from('loans').insert(payload);
       if (error) {
@@ -2493,13 +1852,6 @@ export default function App() {
 
   const handleMarkLoanReturned = async (loanId) => {
     const actor = operatorName.trim() || profile?.full_name || 'Équipe';
-    if (isDemoMode) {
-      setLoans((prev) =>
-        prev.map((l) => (l.id === loanId ? { ...l, status: 'Restitué', updated_by: actor } : l))
-      );
-      notify('Matériel de prêt marqué comme restitué en magasin.');
-      return;
-    }
     const { error } = await supabase
       .from('loans')
       .update({ status: 'Restitué', updated_by: actor })
@@ -2591,19 +1943,6 @@ export default function App() {
       notes: editingTransfer.notes || '',
       updated_by: actor
     };
-
-    if (isDemoMode) {
-      if (isNewTransfer) {
-        setTransfers((prev) => [{ ...payload, id: `trf-${Date.now()}` }, ...prev]);
-      } else {
-        setTransfers((prev) =>
-          prev.map((t) => (t.id === editingTransfer.id ? { ...payload, id: editingTransfer.id } : t))
-        );
-      }
-      setEditingTransfer(null);
-      notify('Transfert inter-magasin enregistré.');
-      return;
-    }
 
     if (isNewTransfer) {
       const { error } = await supabase.from('transfers').insert(payload);
@@ -2699,7 +2038,7 @@ export default function App() {
   // PAGE PUBLIQUE DE RÉSERVATION EN LIGNE CLIENT (SANS CONNEXION REQUISE)
   // ============================================================================
   if (isPublicBookingView) {
-    const availableStoresList = stores.length > 0 ? stores : DEMO_STORES;
+    const availableStoresList = stores.length > 0 ? stores : NETWORK_STORES;
     const chosenStore = availableStoresList.find((s) => s.id === publicForm.store_id) || availableStoresList[0];
     const currentStorePolicy = storeFittingPolicies[publicForm.store_id] || {
       isPaid: false,
@@ -2728,25 +2067,228 @@ export default function App() {
                 <span>US Golf France · Studio Fitting TrackMan</span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                Réserver votre séance de Fitting
+                {publicTab === 'manage'
+                  ? 'Gérer mon rendez-vous de Fitting'
+                  : 'Réserver votre séance de Fitting'}
               </h1>
               <p className="text-xs sm:text-sm text-emerald-100/80 mt-1">
-                Choisissez votre magasin, la date et un créneau disponible en temps réel.
+                {publicTab === 'manage'
+                  ? 'Modifiez la date, changez de créneau ou annulez votre séance en quelques secondes.'
+                  : 'Choisissez votre magasin, la date et un créneau disponible en temps réel.'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setIsPublicBookingView(false);
-                setPublicBookingConfirmed(null);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 cursor-pointer"
-            >
-              Retour espace magasin
-            </button>
+            <div className="flex items-center gap-1.5 bg-slate-950/50 p-1 rounded-xl border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setPublicTab('book');
+                  setReschedulingBooking(null);
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  publicTab === 'book' ? 'bg-emerald-500 text-slate-950' : 'text-emerald-100 hover:bg-white/10'
+                }`}
+              >
+                Nouveau RDV
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPublicTab('manage');
+                  setPublicBookingConfirmed(null);
+                  loadPublicAvailability();
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  publicTab === 'manage' ? 'bg-emerald-500 text-slate-950' : 'text-emerald-100 hover:bg-white/10'
+                }`}
+              >
+                Gérer / Modifier
+              </button>
+            </div>
           </div>
 
-          {publicBookingConfirmed ? (
+          {publicTab === 'manage' ? (
+            <div className="p-6 sm:p-8 space-y-6">
+              <form onSubmit={handleFindClientBookings} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="text-xs font-bold uppercase text-slate-600">
+                  Retrouver mon rendez-vous
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Adresse e-mail *</label>
+                    <input
+                      type="email"
+                      required
+                      value={manageEmail}
+                      onChange={(e) => setManageEmail(e.target.value)}
+                      placeholder="golfeur@exemple.fr"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Téléphone (optionnel)
+                    </label>
+                    <input
+                      type="tel"
+                      value={managePhone}
+                      onChange={(e) => setManagePhone(e.target.value)}
+                      placeholder="06..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={manageLoading}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  {manageLoading ? 'Recherche...' : 'Rechercher mes rendez-vous'}
+                </button>
+              </form>
+
+              {manageSearched && (
+                <div className="space-y-3">
+                  {manageResults.length === 0 ? (
+                    <div className="p-6 text-center rounded-2xl border border-dashed border-slate-300 text-slate-500 text-xs">
+                      Aucun rendez-vous de fitting trouvé pour cette adresse e-mail.
+                    </div>
+                  ) : (
+                    manageResults.map((b) => {
+                      const stName = availableStoresList.find((s) => s.id === b.store_id)?.name || b.store_id;
+                      const isCanceled = b.status === 'Annulé';
+                      const isRescheduling = reschedulingBooking?.id === b.id;
+                      const rescheduleSlots = FITTING_SLOTS.map((slot) => {
+                        const allBookings = [...fittings, ...publicBookingsCache];
+                        const dayBookings = allBookings.filter(
+                          (x) =>
+                            x.id !== b.id &&
+                            x.store_id === b.store_id &&
+                            x.date === rescheduleDate &&
+                            x.status !== 'Annulé'
+                        );
+                        const hasFullDay = dayBookings.some(
+                          (x) => x.event_kind === 'demonstration' && (x.time_slot || '').includes('-')
+                        );
+                        const taken = hasFullDay || dayBookings.some((x) => (x.time_slot || '').trim() === slot);
+                        return { slot, available: !taken };
+                      });
+
+                      return (
+                        <div
+                          key={b.id}
+                          className={`p-4 rounded-2xl border space-y-3 ${
+                            isCanceled ? 'bg-slate-50 border-slate-200 opacity-75' : 'bg-white border-slate-200 shadow-sm'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="text-sm font-extrabold text-slate-900">
+                                {b.club_type} · <span className="text-emerald-800">{stName}</span>
+                              </div>
+                              <div className="text-xs text-slate-600 mt-0.5">
+                                Date : <strong>{b.date}</strong> à <strong>{b.time_slot}</strong> · Marque : {b.brand} · Statut :{' '}
+                                <strong className={isCanceled ? 'text-rose-700' : 'text-emerald-800'}>
+                                  {b.status}
+                                </strong>
+                              </div>
+                            </div>
+
+                            {!isCanceled && !isRescheduling && (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReschedulingBooking(b);
+                                    setRescheduleDate(b.date);
+                                    setRescheduleSlot('');
+                                  }}
+                                  className="px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
+                                >
+                                  Modifier la date
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelClientBooking(b)}
+                                  className="px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+                                >
+                                  Annuler le RDV
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {isRescheduling && (
+                            <form
+                              onSubmit={handleConfirmReschedule}
+                              className="pt-3 border-t border-slate-200 space-y-3"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                                    Nouvelle date
+                                  </label>
+                                  <input
+                                    type="date"
+                                    required
+                                    min={new Date().toISOString().slice(0, 10)}
+                                    value={rescheduleDate}
+                                    onChange={(e) => {
+                                      setRescheduleDate(e.target.value);
+                                      setRescheduleSlot('');
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                                    Nouveau créneau (10h – 18h)
+                                  </label>
+                                  <div className="grid grid-cols-4 gap-1.5">
+                                    {rescheduleSlots.map(({ slot, available }) => (
+                                      <button
+                                        key={slot}
+                                        type="button"
+                                        disabled={!available}
+                                        onClick={() => setRescheduleSlot(slot)}
+                                        className={`py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                                          !available
+                                            ? 'bg-slate-100 border-slate-200 text-slate-400 line-through cursor-not-allowed'
+                                            : rescheduleSlot === slot
+                                            ? 'bg-emerald-800 border-emerald-800 text-white cursor-pointer'
+                                            : 'bg-white border-slate-300 text-slate-800 hover:border-emerald-600 cursor-pointer'
+                                        }`}
+                                      >
+                                        {slot}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setReschedulingBooking(null)}
+                                  className="px-3.5 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                                >
+                                  Fermer
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="px-4 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                                >
+                                  Confirmer le nouveau créneau
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          ) : publicBookingConfirmed ? (
             <div className="p-8 text-center space-y-5">
               <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-8 h-8" />
@@ -2817,16 +2359,6 @@ export default function App() {
                   className="px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
                 >
                   Réserver un autre créneau
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPublicBookingView(false);
-                    setActiveTab('fittings');
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Voir dans l'agenda magasin
                 </button>
               </div>
             </div>
@@ -3011,7 +2543,7 @@ export default function App() {
   }
 
   // ============================================================================
-  // ÉCRAN DE CONNEXION
+  // ÉCRAN DE CONNEXION (VERSION PRODUCTION)
   // ============================================================================
   if (!session || !profile) {
     return (
@@ -3021,31 +2553,18 @@ export default function App() {
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs font-semibold mb-6">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Réseau US Golf France · Supabase Free</span>
+                <span>Réseau US Golf France · Production</span>
               </div>
               <h1 className="text-3xl font-extrabold tracking-tight text-white">Us Golf DashBoard</h1>
+              <p className="text-xs text-emerald-100/75 mt-3 leading-relaxed">
+                Plateforme centralisée de gestion des commandes, SAV, fittings, dépôts-ventes, prêts matériel et transferts inter-magasins pour vos points de vente.
+              </p>
             </div>
 
             <div className="space-y-2.5 pt-8">
               <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300/80">
-                Aperçu immédiat sans mot de passe
+                Accès client public
               </p>
-              <button
-                type="button"
-                onClick={() => startDemoMode('director', 'ALL')}
-                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition flex items-center justify-between cursor-pointer"
-              >
-                <span>Démo Direction (6 sites)</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => startDemoMode('store', 'bordeaux')}
-                className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-semibold text-xs border border-white/15 transition flex items-center justify-between cursor-pointer"
-              >
-                <span>Démo Magasin Bordeaux</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
               <button
                 type="button"
                 onClick={() => setIsPublicBookingView(true)}
@@ -3058,106 +2577,244 @@ export default function App() {
           </div>
 
           <div className="lg:col-span-3 p-8 space-y-6">
-            <div>
-              <h2 className="text-lg font-bold text-white">Accès rapide par point de vente</h2>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3">
-                {QUICK_ACCESS_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    onClick={() => setLoginEmail(acc.email)}
-                    className={`px-3 py-2 rounded-xl text-left text-xs font-semibold border transition cursor-pointer ${
-                      loginEmail === acc.email
-                        ? 'bg-emerald-900/60 border-emerald-500 text-white'
-                        : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    <div className="truncate">{acc.city}</div>
-                    <div className="text-[10px] text-slate-400 truncate">{acc.email}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <form onSubmit={handleLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
-                  Identifiant E-mail Magasin
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={loginEmail}
-                  onChange={(e) => setLoginEmail(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Mot de passe</label>
-                <input
-                  type="password"
-                  required
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
-                />
-              </div>
-
-              {loginError && (
-                <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
-                  {loginError}
+            {authView === 'reset' ? (
+              <form onSubmit={handleUpdatePassword} className="space-y-4">
+                <div>
+                  <h2 className="text-lg font-bold text-white">Définir un nouveau mot de passe</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Votre lien de sécurité a été validé. Choisissez votre nouveau mot de passe magasin.
+                  </p>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition cursor-pointer"
-              >
-                {authLoading ? 'Connexion en cours...' : 'Se connecter au poste'}
-              </button>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                    Nouveau mot de passe (min. 6 caractères)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
 
-              <div className="pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowSbConfig((prev) => !prev)}
-                  className="text-xs font-semibold text-emerald-400 hover:underline cursor-pointer"
-                >
-                  {showSbConfig ? 'Masquer la clé API Supabase' : 'Configurer l’URL & la clé Anon Supabase'}
-                </button>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                    Confirmer le nouveau mot de passe
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
 
-                {showSbConfig && (
-                  <div className="mt-3 space-y-2.5 bg-slate-800/60 border border-slate-700 rounded-xl p-3">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        URL Projet Supabase
-                      </label>
-                      <input
-                        type="url"
-                        value={sbUrlInput}
-                        onChange={(e) => setSbUrlInput(e.target.value)}
-                        placeholder="https://xxxx.supabase.co"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        Clé publique (anon public) Supabase
-                      </label>
-                      <input
-                        type="text"
-                        value={sbAnonKeyInput}
-                        onChange={(e) => setSbAnonKeyInput(e.target.value)}
-                        placeholder="eyJhbGciOiJIUzI1NiIs..."
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white font-mono"
-                      />
-                    </div>
+                {loginError && (
+                  <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
+                    {loginError}
                   </div>
                 )}
-              </div>
-            </form>
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition cursor-pointer"
+                >
+                  {authLoading ? 'Mise à jour...' : 'Enregistrer le nouveau mot de passe'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthView('login');
+                    setLoginError('');
+                  }}
+                  className="w-full text-center text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Retour à la connexion
+                </button>
+              </form>
+            ) : authView === 'forgot' ? (
+              <form onSubmit={handleRequestPasswordReset} className="space-y-4">
+                <div>
+                  <h2 className="text-lg font-bold text-white">Mot de passe oublié ?</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Indiquez l’adresse e-mail de votre magasin pour recevoir un lien sécurisé de réinitialisation.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                    E-mail du compte magasin
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="bordeaux@usgolf.fr"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                  />
+                </div>
+
+                {loginError && (
+                  <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
+                    {loginError}
+                  </div>
+                )}
+
+                {resetSent && resetStatusMsg && (
+                  <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-700 text-emerald-200 text-xs">
+                    {resetStatusMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition cursor-pointer"
+                >
+                  {authLoading ? 'Envoi en cours...' : 'Envoyer le lien de réinitialisation'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthView('login');
+                    setLoginError('');
+                    setResetSent(false);
+                    setResetStatusMsg('');
+                  }}
+                  className="w-full text-center text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  ← Retour à la page de connexion
+                </button>
+              </form>
+            ) : (
+              <>
+                <div>
+                  <h2 className="text-lg font-bold text-white">Accès rapide par point de vente</h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3">
+                    {QUICK_ACCESS_ACCOUNTS.map((acc) => (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => setLoginEmail(acc.email)}
+                        className={`px-3 py-2 rounded-xl text-left text-xs font-semibold border transition cursor-pointer ${
+                          loginEmail === acc.email
+                            ? 'bg-emerald-900/60 border-emerald-500 text-white'
+                            : 'bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <div className="truncate">{acc.city}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{acc.email}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">
+                      Identifiant E-mail Magasin
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-slate-400 uppercase">Mot de passe</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResetEmail(loginEmail);
+                          setLoginError('');
+                          setResetSent(false);
+                          setAuthView('forgot');
+                        }}
+                        className="text-xs font-semibold text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        Mot de passe oublié ?
+                      </button>
+                    </div>
+                    <input
+                      type="password"
+                      required
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-white text-sm focus:ring-2 focus:ring-emerald-500 outline-none"
+                    />
+                  </div>
+
+                  {loginError && (
+                    <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-700 text-rose-200 text-xs">
+                      {loginError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition cursor-pointer"
+                  >
+                    {authLoading ? 'Connexion en cours...' : 'Se connecter au poste'}
+                  </button>
+
+                  <div className="pt-2 border-t border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setShowSbConfig((prev) => !prev)}
+                      className="text-xs font-semibold text-emerald-400 hover:underline cursor-pointer"
+                    >
+                      {showSbConfig ? 'Masquer la clé API Supabase' : 'Configurer l’URL & la clé Anon Supabase'}
+                    </button>
+
+                    {showSbConfig && (
+                      <div className="mt-3 space-y-2.5 bg-slate-800/60 border border-slate-700 rounded-xl p-3">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                            URL Projet Supabase
+                          </label>
+                          <input
+                            type="url"
+                            value={sbUrlInput}
+                            onChange={(e) => setSbUrlInput(e.target.value)}
+                            placeholder="https://xxxx.supabase.co"
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                            Clé publique (anon / publishable) Supabase
+                          </label>
+                          <input
+                            type="text"
+                            value={sbAnonKeyInput}
+                            onChange={(e) => setSbAnonKeyInput(e.target.value)}
+                            placeholder="sb_publishable_..."
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white font-mono"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </form>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -3184,11 +2841,6 @@ export default function App() {
           <div>
             <div className="text-sm font-extrabold tracking-tight flex items-center gap-2">
               <span>Us Golf DashBoard</span>
-              {isDemoMode && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-bold">
-                  MODE DÉMO
-                </span>
-              )}
             </div>
             <div className="text-[11px] text-slate-400">
               {profile.role === 'director' ? 'Vue Direction Réseau' : activeStoreObject?.name || 'Point de vente'}
@@ -3500,6 +3152,11 @@ export default function App() {
                           <div className="font-semibold text-slate-800">{ord.product}</div>
                           <div className="text-[11px] text-slate-500">
                             {ord.supplier} · {ord.category}
+                            {Array.isArray(ord.items) && ord.items[0]?.ean ? (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+                                Réf/EAN: {ord.items[0].ean}
+                              </span>
+                            ) : null}
                           </div>
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
@@ -3903,7 +3560,7 @@ export default function App() {
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Tester la page client</span>
+                    <span>Ouvrir la page client</span>
                   </button>
                 </div>
               </div>
@@ -4062,6 +3719,11 @@ export default function App() {
                       </div>
                     </div>
                   ))}
+                  {visibleFittings.length === 0 && (
+                    <div className="py-8 text-center text-slate-400 text-xs">
+                      Aucun fitting ou journée démo enregistré.
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -4199,6 +3861,13 @@ export default function App() {
                       </tr>
                     );
                   })}
+                  {filteredConsignments.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                        Aucun dépôt-vente enregistré sur ces critères.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -4289,6 +3958,11 @@ export default function App() {
                   </div>
                 </div>
               ))}
+              {filteredLoans.length === 0 && (
+                <div className="py-8 text-center text-slate-400 text-xs">
+                  Aucun prêt de matériel enregistré.
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -4362,6 +4036,11 @@ export default function App() {
                   </div>
                 );
               })}
+              {filteredTransfers.length === 0 && (
+                <div className="py-8 text-center text-slate-400 text-xs">
+                  Aucun transfert inter-magasin enregistré.
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -4443,6 +4122,11 @@ export default function App() {
                   </div>
                 </div>
               ))}
+              {filteredClients.length === 0 && (
+                <div className="py-8 text-center text-slate-400 text-xs">
+                  Aucun client trouvé sur ces critères.
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -4684,42 +4368,32 @@ export default function App() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Désignation produit *</label>
-                <input
-                  type="text"
-                  required
-                  value={editingOrder.product}
-                  onChange={(e) => setEditingOrder({ ...editingOrder, product: e.target.value })}
-                  placeholder="Ex. SÉRIE PING G430 5-PW..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Total TTC (€)</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
                     type="text"
-                    value={editingOrder.totalEur}
-                    onChange={(e) => setEditingOrder({ ...editingOrder, totalEur: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                    value={editingOrder.product}
+                    onChange={(e) => setEditingOrder({ ...editingOrder, product: e.target.value })}
+                    placeholder="Ex. SÉRIE PING G430 5-PW..."
+                    className="sm:col-span-2 w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Acompte (€)</label>
                   <input
                     type="text"
-                    value={editingOrder.depositEur}
-                    onChange={(e) => setEditingOrder({ ...editingOrder, depositEur: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Échéance</label>
-                  <input
-                    type="date"
-                    value={editingOrder.due || ''}
-                    onChange={(e) => setEditingOrder({ ...editingOrder, due: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    value={editingOrder.items?.[0]?.ean || ''}
+                    onChange={(e) => {
+                      const nextItems = [...(editingOrder.items || [])];
+                      const base = nextItems[0] || {
+                        name: editingOrder.product || '',
+                        qty: 1,
+                        status: editingOrder.status,
+                        fit: {}
+                      };
+                      nextItems[0] = { ...base, ean: e.target.value };
+                      setEditingOrder({ ...editingOrder, items: nextItems });
+                    }}
+                    placeholder="EAN / Réf. 6 chiffres"
+                    title="Code EAN (13 chiffres) ou Référence interne à 6 chiffres"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
                   />
                 </div>
               </div>
@@ -5537,7 +5211,7 @@ export default function App() {
         const baseUrl =
           typeof window !== 'undefined'
             ? `${window.location.origin}${window.location.pathname}`
-            : 'https://us-golf-dashboard.vercel.app/';
+            : 'https://usgolfdashboard-seven.vercel.app/';
         const storeParam =
           profile?.role === 'director'
             ? selectedStoreId !== 'ALL'
@@ -5652,8 +5326,8 @@ CREATE POLICY "public_insert_fittings" ON public.fittings FOR INSERT TO anon WIT
           profile?.role === 'director'
             ? stores.length > 0
               ? stores
-              : DEMO_STORES
-            : (stores.length > 0 ? stores : DEMO_STORES).filter((s) => s.id === profile?.store_id);
+              : NETWORK_STORES
+            : (stores.length > 0 ? stores : NETWORK_STORES).filter((s) => s.id === profile?.store_id);
 
         const updatePolicy = (storeId, patch) => {
           setStoreFittingPolicies((prev) => {
@@ -5783,7 +5457,7 @@ CREATE POLICY "public_insert_fittings" ON public.fittings FOR INSERT TO anon WIT
       })()}
 
       {printDoc && (() => {
-        const docStore = stores.find((s) => s.id === printDoc.data.store_id) || activeStoreObject || DEMO_STORES[0];
+        const docStore = stores.find((s) => s.id === printDoc.data.store_id) || activeStoreObject || NETWORK_STORES[0];
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
@@ -5923,7 +5597,7 @@ CREATE POLICY "public_insert_fittings" ON public.fittings FOR INSERT TO anon WIT
                                     : '';
                                   return (
                                     <li key={i}>
-                                      • {it.name} {specs ? `(${specs})` : ''}
+                                      • {it.ean ? `[EAN/Réf: ${it.ean}] ` : ''}{it.name} {specs ? `(${specs})` : ''}
                                     </li>
                                   );
                                 })}
