@@ -363,6 +363,16 @@ const FITTING_TYPES = [
   'Fitting Sac Complet TrackMan (1h30)'
 ];
 
+const BAG_COMPARTMENTS = [
+  'Driver',
+  'Bois de parcours',
+  'Hybride',
+  'Série de fers',
+  'Wedges',
+  'Putter',
+  'Sac complet'
+];
+
 const DEFAULT_STORE_FITTING_POLICIES = {
   bordeaux: { isPaid: false, priceEur: 0, deductible: true, paymentUrl: '' },
   paris: { isPaid: true, priceEur: 60, deductible: true, paymentUrl: '' },
@@ -373,9 +383,50 @@ const DEFAULT_STORE_FITTING_POLICIES = {
 };
 
 const DEFAULT_SUPPLIERS = [
-  'Ping', 'TaylorMade', 'Titleist', 'Callaway', 'Cobra', 'Mizuno', 'Srixon / Cleveland',
-  'Wilson', 'FootJoy', 'Under Armour', 'Adidas Golf', 'Nike Golf', 'Puma Golf', 'Ecco',
-  'Sun Mountain', 'Motocaddy', 'Powakaddy', 'JuCad', 'Bushnell', 'Garmin', 'Golf Pride', 'Lamkin'
+  'Ping',
+  'TaylorMade',
+  'Titleist',
+  'Callaway',
+  'Cobra',
+  'Mizuno',
+  'Srixon / Cleveland',
+  'Wilson',
+  'FootJoy',
+  'Under Armour',
+  'Adidas Golf',
+  'Nike Golf',
+  'Puma Golf',
+  'Ecco',
+  'Sun Mountain',
+  'Motocaddy',
+  'Powakaddy',
+  'JuCad',
+  'Bushnell',
+  'Garmin',
+  'Golf Pride',
+  'Lamkin'
+];
+
+const CLUB_BRANDS = [
+  'Ben Hogan',
+  'Bettinardi',
+  'Callaway',
+  'Cleveland',
+  'Cobra',
+  'Evnroll',
+  'Honma',
+  'L.A.B. Golf',
+  'LA Golf',
+  'MacGregor',
+  'Mizuno',
+  'Odyssey',
+  'Ping',
+  'Scotty Cameron',
+  'Srixon',
+  'TaylorMade',
+  'Titleist',
+  'Wilson',
+  'XXIO'
 ];
 
 const CATEGORY_SPEC_CONFIG = {
@@ -654,7 +705,9 @@ export default function App() {
       date: new Date().toISOString().slice(0, 10),
       time_slot: '',
       club_type: FITTING_TYPES[0],
-      brand: 'Ping',
+      brands: ['Ping'],
+      handicap: '',
+      handedness: 'Droitier',
       client: '',
       phone: '',
       email: '',
@@ -798,9 +851,20 @@ export default function App() {
       isPaid: false, priceEur: 0, deductible: true, paymentUrl: ''
     };
     const priceLabel = activePolicy.isPaid
-      ? `Séance ${activePolicy.priceEur} €${activePolicy.deductible ? ' (déductible achat)' : ''}`
+      ? `Séance ${activePolicy.priceEur} €${activePolicy.deductible ? ' (déductible achat)' : ''} · ${
+          activePolicy.paymentUrl ? 'Paiement en ligne Stripe' : 'Règlement en magasin'
+        }`
       : 'Séance offerte';
-
+    const selectedBrandsLabel =
+      Array.isArray(publicForm.brands) && publicForm.brands.length > 0
+        ? publicForm.brands.join(', ')
+        : publicForm.brand || 'Aucune préférence';
+    const clubTypeWithBrand = [selectedBrandsLabel, publicForm.club_type].filter(Boolean).join(' · ');
+    const playerProfile = [
+      publicForm.handedness ? `Latéralité : ${publicForm.handedness}` : '',
+      publicForm.handicap ? `Index : ${publicForm.handicap}` : ''
+    ].filter(Boolean).join(' · ');
+    const metaHeader = `[Réservation en ligne · ${priceLabel}${clubTypeWithBrand ? ` · ${clubTypeWithBrand}` : ''}${playerProfile ? ` · ${playerProfile}` : ''}]`;
     const payload = {
       store_id: publicForm.store_id,
       event_kind: 'fitting',
@@ -810,18 +874,44 @@ export default function App() {
       client: publicForm.client.trim().toUpperCase(),
       phone: publicForm.phone.trim(),
       email: publicForm.email.trim(),
-      brand: publicForm.brand || 'Ping',
-      club_type: publicForm.club_type,
       status: 'Prévu',
-      notes: `[Réservation en ligne · ${priceLabel}]${publicForm.notes ? ` ${publicForm.notes}` : ''}`
+      notes: `${metaHeader}${publicForm.notes ? `\n${publicForm.notes.trim()}` : ''}`
     };
 
-    const { error } = await supabase.from('fittings').insert(payload);
-    if (error) {
-      notify(`Impossible d'enregistrer le créneau : ${error.message}`, 'error');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await supabase.from('fittings').insert(payload);
+      if (!res.error) {
+        lastErr = null;
+        break;
+      }
+      lastErr = res.error;
+      const missingMatch = String(res.error.message || '').match(/Could not find the '([^']+)' column/);
+      if (missingMatch && missingMatch[1] && Object.prototype.hasOwnProperty.call(payload, missingMatch[1])) {
+        delete payload[missingMatch[1]];
+        continue;
+      }
+      break;
+    }
+
+    if (lastErr) {
+      const msg = String(lastErr.message || '');
+      if (msg.toLowerCase().includes('permission denied')) {
+        notify("Impossible d'enregistrer : droits d'écriture manquants sur la table 'fittings' dans Supabase (voir requête SQL RLS).", 'error');
+      } else {
+        notify(`Impossible d'enregistrer le créneau : ${msg}`, 'error');
+      }
       return;
     }
-    const createdItem = { ...payload, id: `web-fit-${Date.now()}`, policy: activePolicy };
+    const createdItem = {
+      ...payload,
+      id: `web-fit-${Date.now()}`,
+      club_type: publicForm.club_type,
+      brand: selectedBrandsLabel,
+      handedness: publicForm.handedness,
+      handicap: publicForm.handicap,
+      policy: activePolicy
+    };
     setFittings((prev) => [createdItem, ...prev]);
     setPublicBookingsCache((prev) => [createdItem, ...prev]);
     setPublicBookingConfirmed(createdItem);
@@ -1518,7 +1608,112 @@ export default function App() {
       brand: 'Ping',
       club_type: 'Série de fers',
       status: 'Prévu',
-      notes: ''
+      notes: '',
+      tests: []
+    });
+  };
+
+  const parseFittingTestsFromNotes = (notesStr) => {
+    const text = String(notesStr || '');
+    const testsMarker = '--- TESTS EFFECTUÉS ---';
+    const demoMarker = '--- PLANNING DÉMO ---';
+
+    let cleanNotes = text;
+    let tests = [];
+    let demoSlots = [];
+
+    if (cleanNotes.includes(demoMarker)) {
+      const idx = cleanNotes.indexOf(demoMarker);
+      const demoBlock = cleanNotes.slice(idx + demoMarker.length).trim();
+      cleanNotes = cleanNotes.slice(0, idx).trim();
+      demoSlots = demoBlock
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith('•'))
+        .map((l) => {
+          const parts = l.replace(/^•\s*/, '').split(' | ');
+          return {
+            time: (parts[0] || '').trim(),
+            name: (parts[1] || '').trim(),
+            phone: (parts[2] || '').trim(),
+            email: (parts[3] || '').trim(),
+            note: (parts[4] || '').trim()
+          };
+        });
+    }
+
+    if (cleanNotes.includes(testsMarker)) {
+      const idx = cleanNotes.indexOf(testsMarker);
+      const testsBlock = cleanNotes.slice(idx + testsMarker.length).trim();
+      cleanNotes = cleanNotes.slice(0, idx).trim();
+      tests = testsBlock
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('•'))
+        .map((line) => {
+          const raw = line.replace(/^•\s*/, '');
+          const parts = raw.split(' | ');
+          const retained = raw.includes('[RETENU]');
+          return {
+            club: (parts[0] || '').replace('[RETENU]', '').trim(),
+            shaft: (parts[1] || '').replace(/^Shaft:\s*/i, '').trim(),
+            flex: (parts[2] || '').replace(/^Flex:\s*/i, '').trim(),
+            length: (parts[3] || '').replace(/^Long\/Lie:\s*/i, '').trim(),
+            grip: (parts[4] || '').replace(/^Grip:\s*/i, '').trim(),
+            comment: (parts[5] || '').replace('[RETENU]', '').trim(),
+            retained
+          };
+        });
+    }
+
+    return { cleanNotes: cleanNotes.trim(), tests, demoSlots };
+  };
+
+  const serializeFittingNotesWithTests = (cleanNotes, tests = [], demoSlots = []) => {
+    const sections = [];
+    const base = String(cleanNotes || '').trim();
+    if (base) sections.push(base);
+
+    const validTests = (tests || []).filter(
+      (t) => t.club?.trim() || t.shaft?.trim() || t.flex?.trim() || t.comment?.trim()
+    );
+    if (validTests.length > 0) {
+      const lines = validTests.map((t) => {
+        const cols = [
+          `${t.retained ? '[RETENU] ' : ''}${t.club || 'Club'}`,
+          t.shaft ? `Shaft: ${t.shaft}` : '',
+          t.flex ? `Flex: ${t.flex}` : '',
+          t.length ? `Long/Lie: ${t.length}` : '',
+          t.grip ? `Grip: ${t.grip}` : '',
+          t.comment || ''
+        ];
+        return `• ${cols.join(' | ')}`;
+      });
+      sections.push(`--- TESTS EFFECTUÉS ---\n${lines.join('\n')}`);
+    }
+
+    const validDemoSlots = (demoSlots || []).filter((s) => s.name?.trim());
+    if (validDemoSlots.length > 0) {
+      const dLines = validDemoSlots.map((s) =>
+        `• ${s.time || ''} | ${s.name.trim()} | ${s.phone || ''} | ${s.email || ''} | ${s.note || ''}`
+      );
+      sections.push(`--- PLANNING DÉMO ---\n${dLines.join('\n')}`);
+    }
+
+    return sections.join('\n\n');
+  };
+
+  const openEditFitting = (fit) => {
+    const parsed = parseFittingTestsFromNotes(fit.notes);
+    setIsNewFitting(false);
+    setEditingFitting({
+      ...fit,
+      notes: parsed.cleanNotes,
+      tests: parsed.tests,
+      demoSlots:
+        parsed.demoSlots.length > 0
+          ? parsed.demoSlots
+          : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }))
     });
   };
 
@@ -1528,6 +1723,21 @@ export default function App() {
       notify('Le nom du client ou de la journée démo est obligatoire.', 'error');
       return;
     }
+    const rawClubType = (editingFitting.club_type || '').trim();
+    const rawBrand = (editingFitting.brand || '').trim();
+    const clubTypeWithBrand =
+      rawBrand && !rawClubType.toLowerCase().includes(rawBrand.toLowerCase())
+        ? [rawBrand, rawClubType].filter(Boolean).join(' · ')
+        : rawClubType;
+
+    const mergedNotes = serializeFittingNotesWithTests(
+      [clubTypeWithBrand ? `[Type : ${clubTypeWithBrand}]` : '', editingFitting.notes || '']
+        .filter(Boolean)
+        .join('\n'),
+      editingFitting.tests,
+      editingFitting.demoSlots
+    );
+
     const payload = {
       store_id: editingFitting.store_id,
       event_kind: editingFitting.event_kind,
@@ -1537,52 +1747,82 @@ export default function App() {
       client: editingFitting.client.trim().toUpperCase(),
       phone: editingFitting.phone || '',
       email: editingFitting.email || '',
-      brand: editingFitting.brand || 'Ping',
-      club_type: editingFitting.club_type || '',
       status: editingFitting.status,
-      notes: editingFitting.notes || ''
+      notes: mergedNotes
     };
-    if (isNewFitting) {
-      const { error } = await supabase.from('fittings').insert(payload);
-      if (error) {
-        notify(`Erreur Supabase : ${error.message}`, 'error');
-        return;
+
+    let lastError = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = isNewFitting
+        ? await supabase.from('fittings').insert(payload)
+        : await supabase.from('fittings').update(payload).eq('id', editingFitting.id);
+      if (!res.error) {
+        lastError = null;
+        break;
       }
-    } else {
-      const { error } = await supabase.from('fittings').update(payload).eq('id', editingFitting.id);
-      if (error) {
-        notify(`Erreur Supabase : ${error.message}`, 'error');
-        return;
+      lastError = res.error;
+      const missingMatch = String(res.error.message || '').match(/Could not find the '([^']+)' column/);
+      if (missingMatch && missingMatch[1] && Object.prototype.hasOwnProperty.call(payload, missingMatch[1])) {
+        delete payload[missingMatch[1]];
+        continue;
       }
+      break;
+    }
+
+    if (lastError) {
+      notify(`Erreur Supabase : ${lastError.message}`, 'error');
+      return;
     }
     setEditingFitting(null);
     await refreshBusinessData();
     notify('Rendez-vous fitting synchronisé.');
   };
 
-  const handleConvertFittingToOrder = (fit) => {
+  const handleConvertFittingToOrder = (fit, targetKind = 'Commande') => {
+    const parsed = Array.isArray(fit.tests) ? { cleanNotes: fit.notes || '', tests: fit.tests } : parseFittingTestsFromNotes(fit.notes);
+    const retainedTest = parsed.tests.find((t) => t.retained) || parsed.tests[0] || null;
+    const mergedNotes = serializeFittingNotesWithTests(parsed.cleanNotes, parsed.tests);
+    const productLabel = retainedTest?.club
+      ? `${retainedTest.club} (Suite Fitting)`
+      : `${fit.club_type || 'Matériel'} ${fit.brand || ''} (Suite Fitting)`;
+
     setEditingFitting(null);
     setIsNewOrder(true);
     setEditingOrder({
       store_id: fit.store_id,
       date: new Date().toISOString().slice(0, 10),
-      kind: 'Commande',
+      kind: targetKind,
       category: 'Club',
       supplier: fit.brand || 'Ping',
       client: fit.client,
       phone: fit.phone || '',
       email: fit.email || '',
-      product: `${fit.club_type || 'Matériel'} ${fit.brand || ''} (Suite Fitting)`,
+      product: productLabel,
       totalEur: '0',
       depositEur: '0',
       status: 'À commander',
       due: '',
-      notes: fit.notes || '',
+      notes: mergedNotes,
       updated_by: fit.fitter || operatorName.trim() || '',
-      items: [{ name: fit.club_type || '', qty: 1, status: 'À commander', fit: { shaft: '', flex: '', length: '', grip: '' } }]
+      items: [
+        {
+          name: retainedTest?.club || fit.club_type || '',
+          qty: 1,
+          status: 'À commander',
+          fit: {
+            shaft: retainedTest?.shaft || '',
+            flex: retainedTest?.flex || '',
+            length: retainedTest?.length || '',
+            grip: retainedTest?.grip || ''
+          }
+        }
+      ],
+      followupChecks: {},
+      followupRemindDate: targetKind === 'Devis client' ? new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10) : '',
+      followupRemindNote: targetKind === 'Devis client' ? 'Relance devis client (J+5)' : ''
     });
     setActiveTab('orders');
-    notify('Pré-remplissage de la commande depuis le fitting.');
+    notify(`Pré-remplissage du ${targetKind === 'Devis client' ? 'devis client' : 'dossier commande'} depuis le fitting.`);
   };
 
   const filteredConsignments = useMemo(() => {
@@ -2034,6 +2274,15 @@ export default function App() {
     const currentStorePolicy = storeFittingPolicies[publicForm.store_id] || { isPaid: false, priceEur: 0, deductible: true, paymentUrl: '' };
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6">
+        {toast && (
+          <div
+            className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg text-xs font-bold text-white ${
+              toast.type === 'error' ? 'bg-rose-700' : 'bg-emerald-800'
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
         <div className="w-full max-w-3xl bg-white text-slate-900 rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">
           <div className="bg-gradient-to-r from-emerald-950 via-emerald-900 to-slate-900 text-white p-6 sm:p-8 flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -2071,49 +2320,194 @@ export default function App() {
                   <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />
                   <h2 className="text-xl font-extrabold text-emerald-950">Rendez-vous confirmé !</h2>
                   <p className="text-sm text-emerald-900">
-                    {publicBookingConfirmed.client} · {publicBookingConfirmed.date} à {publicBookingConfirmed.time_slot}
+                    Merci <strong>{publicBookingConfirmed.client}</strong>. Votre séance{' '}
+                    <strong>{publicBookingConfirmed.club_type}</strong> est réservée le{' '}
+                    <strong>{publicBookingConfirmed.date}</strong> à{' '}
+                    <strong>{publicBookingConfirmed.time_slot}</strong> chez{' '}
+                    <strong>{chosenStore?.name}</strong>.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublicBookingConfirmed(null);
+                      setPublicForm((prev) => ({
+                        ...prev,
+                        time_slot: '',
+                        client: '',
+                        phone: '',
+                        email: '',
+                        handicap: '',
+                        notes: ''
+                      }));
+                    }}
+                    className="mt-2 px-5 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Réserver un autre créneau
+                  </button>
                 </div>
               ) : (
-                <form onSubmit={handlePublicBookingSubmit} className="space-y-4">
+                <form noValidate onSubmit={handlePublicBookingSubmit} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <select
-                      value={publicForm.store_id}
-                      onChange={(e) => setPublicForm({ ...publicForm, store_id: e.target.value, time_slot: '' })}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
-                    >
-                      {availableStoresList.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
-                    </select>
-                    <input
-                      type="date"
-                      value={publicForm.date}
-                      onChange={(e) => setPublicForm({ ...publicForm, date: e.target.value, time_slot: '' })}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold"
-                    />
-                  </div>
-                  <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                    {publicAvailableSlots.map(({ slot, available }) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        disabled={!available}
-                        onClick={() => setPublicForm({ ...publicForm, time_slot: slot })}
-                        className={`py-2 rounded-xl text-xs font-bold border ${
-                          !available ? 'bg-slate-100 text-slate-400 line-through' : publicForm.time_slot === slot ? 'bg-emerald-800 text-white' : 'bg-white text-slate-800'
-                        }`}
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Magasin</label>
+                      <select
+                        value={publicForm.store_id}
+                        onChange={(e) => setPublicForm({ ...publicForm, store_id: e.target.value, time_slot: '' })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
                       >
-                        {slot}
-                      </button>
-                    ))}
+                        {availableStoresList.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Date souhaitée</label>
+                      <input
+                        type="date"
+                        value={publicForm.date}
+                        onChange={(e) => setPublicForm({ ...publicForm, date: e.target.value, time_slot: '' })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold"
+                      />
+                    </div>
                   </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase text-slate-600 mb-2">
+                      Créneaux disponibles {loadingPublicSlots ? '(actualisation...)' : ''}
+                    </label>
+                    <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                      {publicAvailableSlots.map(({ slot, available }) => (
+                        <button
+                          key={slot}
+                          type="button"
+                          disabled={!available}
+                          onClick={() => setPublicForm({ ...publicForm, time_slot: slot })}
+                          className={`py-2 rounded-xl text-xs font-bold border transition ${
+                            !available
+                              ? 'bg-slate-100 border-slate-200 text-slate-400 line-through cursor-not-allowed'
+                              : publicForm.time_slot === slot
+                              ? 'bg-emerald-800 border-emerald-900 text-white cursor-pointer'
+                              : 'bg-white border-slate-300 text-slate-800 hover:border-emerald-600 cursor-pointer'
+                          }`}
+                        >
+                          {slot}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Type de séance / Compartiment du sac</label>
+                      <select
+                        value={publicForm.club_type}
+                        onChange={(e) => setPublicForm({ ...publicForm, club_type: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                      >
+                        <optgroup label="Formats de séance TrackMan">
+                          {FITTING_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                        </optgroup>
+                        <optgroup label="Compartiments du sac">
+                          {BAG_COMPARTMENTS.map((comp) => <option key={comp} value={comp}>{comp}</option>)}
+                        </optgroup>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1.5">
+                        Marque(s) de clubs souhaitée(s) (choix multiple)
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {CLUB_BRANDS.map((sup) => {
+                          const checked = Array.isArray(publicForm.brands) && publicForm.brands.includes(sup);
+                          return (
+                            <label
+                              key={sup}
+                              className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition ${
+                                checked
+                                  ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const current = Array.isArray(publicForm.brands) ? publicForm.brands : [];
+                                  const next = e.target.checked
+                                    ? [...current, sup]
+                                    : current.filter((b) => b !== sup);
+                                  setPublicForm({ ...publicForm, brands: next });
+                                }}
+                                className="accent-emerald-700"
+                              />
+                              <span className="truncate">{sup}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input type="text" required value={publicForm.client} onChange={(e) => setPublicForm({ ...publicForm, client: e.target.value })} placeholder="Nom & Prénom *" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
-                    <input type="tel" required value={publicForm.phone} onChange={(e) => setPublicForm({ ...publicForm, phone: e.target.value })} placeholder="Téléphone *" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
-                    <input type="email" value={publicForm.email} onChange={(e) => setPublicForm({ ...publicForm, email: e.target.value })} placeholder="E-mail" className="px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Nom & Prénom *</label>
+                      <input type="text" required value={publicForm.client} onChange={(e) => setPublicForm({ ...publicForm, client: e.target.value })} placeholder="Ex. DUPONT Jean" className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Téléphone *</label>
+                      <input type="tel" required value={publicForm.phone} onChange={(e) => setPublicForm({ ...publicForm, phone: e.target.value })} placeholder="06..." className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">E-mail</label>
+                      <input type="email" value={publicForm.email} onChange={(e) => setPublicForm({ ...publicForm, email: e.target.value })} placeholder="client@exemple.fr" className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm" />
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-xs pt-2">
-                    <span>{currentStorePolicy.isPaid ? `Tarif : ${currentStorePolicy.priceEur} €` : 'Séance offerte'}</span>
-                    <button type="submit" className="px-6 py-2.5 rounded-xl bg-emerald-800 text-white font-bold text-sm cursor-pointer">Confirmer</button>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Latéralité</label>
+                      <select
+                        value={publicForm.handedness}
+                        onChange={(e) => setPublicForm({ ...publicForm, handedness: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white"
+                      >
+                        <option value="Droitier">Droitier</option>
+                        <option value="Gaucher">Gaucher</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Index / Handicap</label>
+                      <input
+                        type="text"
+                        value={publicForm.handicap}
+                        onChange={(e) => setPublicForm({ ...publicForm, handicap: e.target.value })}
+                        placeholder="Ex. 18.4 ou Débutant"
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Besoins / Notes</label>
+                      <input
+                        type="text"
+                        value={publicForm.notes}
+                        onChange={(e) => setPublicForm({ ...publicForm, notes: e.target.value })}
+                        placeholder="Objectif, matériel actuel..."
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      {currentStorePolicy.isPaid
+                        ? `Tarif séance : ${currentStorePolicy.priceEur} € TTC${currentStorePolicy.deductible ? ' (déductible en cas d’achat)' : ''}`
+                        : 'Séance de fitting offerte'}
+                    </span>
+                    <button type="submit" className="px-6 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-sm cursor-pointer">
+                      Confirmer mon rendez-vous
+                    </button>
                   </div>
                 </form>
               )
@@ -2651,7 +3045,7 @@ export default function App() {
                           <div className="text-xs font-bold text-slate-700">{cell.day}</div>
                           <div className="space-y-1 overflow-y-auto">
                             {dayEvents.map((ev) => (
-                              <div key={ev.id} onClick={(e) => { e.stopPropagation(); setIsNewFitting(false); setEditingFitting(ev); }} className={`px-1.5 py-0.5 rounded text-[10px] font-bold truncate ${ev.event_kind === 'demonstration' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
+                              <div key={ev.id} onClick={(e) => { e.stopPropagation(); openEditFitting(ev); }} className={`px-1.5 py-0.5 rounded text-[10px] font-bold truncate ${ev.event_kind === 'demonstration' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>
                                 {ev.time_slot ? `${ev.time_slot} ` : ''}{ev.client}
                               </div>
                             ))}
@@ -2671,9 +3065,12 @@ export default function App() {
                       </div>
                       <div className="flex items-center gap-2">
                         {fit.event_kind !== 'demonstration' && fit.status !== 'Converti en commande' && (
-                          <button type="button" onClick={() => handleConvertFittingToOrder(fit)} className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer">Convertir en commande</button>
+                          <>
+                            <button type="button" onClick={() => handleConvertFittingToOrder(fit, 'Devis client')} className="px-3 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer">Devis</button>
+                            <button type="button" onClick={() => handleConvertFittingToOrder(fit, 'Commande')} className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer">Commander</button>
+                          </>
                         )}
-                        <button type="button" onClick={() => { setIsNewFitting(false); setEditingFitting(fit); }} className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">Modifier</button>
+                        <button type="button" onClick={() => openEditFitting(fit)} className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">Modifier</button>
                       </div>
                     </div>
                   ))}
@@ -2788,15 +3185,31 @@ export default function App() {
               {filteredLoans.map((loan) => (
                 <div key={loan.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="font-bold text-slate-900 text-sm">{loan.client} · <span className="text-emerald-800">{loan.product}</span></div>
-                    <div className="text-xs text-slate-500">Sortie : {loan.date_out} · Retour prévu : <strong>{loan.date_due}</strong> · {loan.computedStatus}</div>
+                    <div className="font-bold text-slate-900 text-sm">
+                      {loan.client} · <span className="text-emerald-800">{loan.product}</span>
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      Sortie : {loan.date_out} · Retour prévu : <strong>{loan.date_due}</strong> ·{' '}
+                      <span className={loan.isOverdue ? 'text-rose-700 font-bold' : 'font-semibold'}>
+                        {loan.computedStatus}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    {loan.computedStatus !== 'Restitué' && <button type="button" onClick={() => handleMarkLoanReturned(loan.id)} className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer">Marquer restitué</button>}
-                    <button type="button" onClick={() => { setIsNewLoan(false); setEditingLoan(loan); }} className="px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer">Éditer</button>
+                  <div className="flex items-center gap-2">
+                    {loan.computedStatus !== 'Restitué' && (
+                      <button type="button" onClick={() => handleMarkLoanReturned(loan.id)} className="px-3 py-1.5 rounded-xl bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                        Marquer restitué
+                      </button>
+                    )}
+                    <button type="button" onClick={() => { setIsNewLoan(false); setEditingLoan(loan); }} className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">
+                      Éditer
+                    </button>
                   </div>
                 </div>
               ))}
+              {filteredLoans.length === 0 && (
+                <div className="py-8 text-center text-slate-400 text-xs">Aucun prêt démo trouvé sur ces critères.</div>
+              )}
             </div>
           </div>
         )}
@@ -2804,7 +3217,7 @@ export default function App() {
         {activeTab === 'transfers' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input type="text" value={transferSearch} onChange={(e) => setTransferSearch(e.target.value)} placeholder="Produit, client, suivi..." className="px-3 py-2 rounded-xl border border-slate-300 text-xs" />
                 <select value={transferStatusFilter} onChange={(e) => setTransferStatusFilter(e.target.value)} className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
                   <option value="Actifs">Actifs</option>
@@ -2823,13 +3236,23 @@ export default function App() {
                 return (
                   <div key={trf.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="font-bold text-slate-900 text-sm">{fromName} ➔ {toName} · <span className="text-emerald-800">{trf.product}</span></div>
-                      <div className="text-xs text-slate-500">{trf.status} · {trf.client} {trf.tracking_number ? `· Suivi : ${trf.tracking_number}` : ''}</div>
+                      <div className="font-bold text-slate-900 text-sm">
+                        {fromName} ➔ {toName} · <span className="text-emerald-800">{trf.product}</span>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        Statut : <strong>{trf.status}</strong> · Client : {trf.client}
+                        {trf.tracking_number ? ` · Suivi : ${trf.tracking_number}` : ''}
+                      </div>
                     </div>
-                    <button type="button" onClick={() => { setIsNewTransfer(false); setEditingTransfer(trf); }} className="px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer">Modifier</button>
+                    <button type="button" onClick={() => { setIsNewTransfer(false); setEditingTransfer(trf); }} className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer">
+                      Modifier
+                    </button>
                   </div>
                 );
               })}
+              {filteredTransfers.length === 0 && (
+                <div className="py-8 text-center text-slate-400 text-xs">Aucun transfert trouvé sur ces critères.</div>
+              )}
             </div>
           </div>
         )}
@@ -2837,28 +3260,48 @@ export default function App() {
         {activeTab === 'clients' && (
           <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <input type="text" value={clientSearch} onChange={(e) => setClientSearch(e.target.value)} placeholder="Rechercher un client..." className="px-3 py-2 rounded-xl border border-slate-300 text-xs" />
-                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                   <input type="checkbox" checked={onlyWithEmail} onChange={(e) => setOnlyWithEmail(e.target.checked)} />
                   <span>Avec e-mail uniquement</span>
                 </label>
               </div>
-              <div className="flex gap-2">
-                <button type="button" onClick={handleCopyClientEmails} className="px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer">Copier e-mails</button>
-                <button type="button" onClick={handleExportHubspotCsv} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer">Export CSV HubSpot</button>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={handleCopyClientEmails} className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer">
+                  <Copy className="w-3.5 h-3.5" /><span>Copier e-mails</span>
+                </button>
+                <button type="button" onClick={handleExportHubspotCsv} className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer">
+                  Export CSV HubSpot
+                </button>
               </div>
             </div>
-            <div className="p-3.5 rounded-xl bg-slate-50 border flex flex-wrap items-center gap-2">
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center gap-2">
               <Link2 className="w-4 h-4 text-slate-500" />
-              <input type="url" value={hubspotWebhookUrl} onChange={(e) => { setHubspotWebhookUrl(e.target.value); saveSharedSetting('hubspot_webhook_url', e.target.value); }} placeholder="URL Webhook HubSpot..." className="flex-1 px-3 py-1.5 rounded-lg border text-xs bg-white" />
-              <button type="button" onClick={handleSyncHubSpot} disabled={syncingHubspot} className="px-3.5 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-bold cursor-pointer">Synchroniser HubSpot</button>
+              <input
+                type="url"
+                value={hubspotWebhookUrl}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setHubspotWebhookUrl(val);
+                  saveSharedSetting('hubspot_webhook_url', val);
+                }}
+                placeholder="URL Webhook HubSpot..."
+                className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              />
+              <button type="button" onClick={handleSyncHubSpot} disabled={syncingHubspot} className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-bold cursor-pointer">
+                <Send className="w-3.5 h-3.5" /><span>{syncingHubspot ? 'Envoi...' : 'Synchroniser HubSpot'}</span>
+              </button>
             </div>
-            <div className="divide-y divide-slate-100 text-xs">
+            <div className="divide-y divide-slate-100">
               {filteredClients.map((cl) => (
-                <div key={cl.name} className="py-2.5 flex justify-between">
-                  <div><strong>{cl.name}</strong> <span className="text-slate-500 ml-2">{cl.email || 'Pas d’e-mail'}</span></div>
-                  <div className="font-semibold text-slate-600">{cl.storeName} · {formatEur(cl.totalSpentCents)}</div>
+                <div key={cl.name} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="font-bold text-slate-900">{cl.name}</span>
+                    <span className="text-slate-500 ml-2">{cl.email || 'Pas d’e-mail'}</span>
+                    {cl.phone && <span className="text-slate-500 ml-2">· {cl.phone}</span>}
+                  </div>
+                  <div className="text-slate-600 font-semibold">{cl.storeName} · Cumul : {formatEur(cl.totalSpentCents)}</div>
                 </div>
               ))}
             </div>
@@ -2877,7 +3320,7 @@ export default function App() {
                     <th className="py-2.5 px-3 text-right">Actifs</th>
                     <th className="py-2.5 px-3 text-right">Volume TTC</th>
                     <th className="py-2.5 px-3 text-right">Acomptes</th>
-                    <th className="py-2.5 px-3 text-right">Solde Reçu</th>
+                    <th className="py-2.5 px-3 text-right">Solde Reçu à Encaisser</th>
                     <th className="py-2.5 pl-3 text-right">Conv. Fittings</th>
                   </tr>
                 </thead>
@@ -2885,7 +3328,7 @@ export default function App() {
                   {storeStats.map((st) => (
                     <tr key={st.id} className="hover:bg-slate-50">
                       <td className="py-3 pr-3 font-bold text-slate-900">{st.name}</td>
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 text-slate-600">
                         <div className="font-semibold text-slate-800">{st.managerName}</div>
                         <div className="text-[10px] text-slate-400">{(STORE_TEAMS[st.id]?.members || []).join(', ')}</div>
                       </td>
@@ -2905,11 +3348,19 @@ export default function App() {
 
       {editingOrder && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <form onSubmit={handleSaveOrder} className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden">
+          <form
+            onSubmit={handleSaveOrder}
+            className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden"
+          >
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-white shrink-0">
-              <h3 className="text-lg font-bold text-slate-900">{isNewOrder ? 'Nouvelle tâche' : `Dossier · ${editingOrder.client}`}</h3>
-              <button type="button" onClick={() => setEditingOrder(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"><X className="w-5 h-5" /></button>
+              <h3 className="text-lg font-bold text-slate-900">
+                {isNewOrder ? 'Nouvelle tâche' : `Dossier · ${editingOrder.client}`}
+              </h3>
+              <button type="button" onClick={() => setEditingOrder(null)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
             </div>
+
             <div className="space-y-4 p-6 overflow-y-auto flex-1">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
@@ -2936,12 +3387,20 @@ export default function App() {
                   <label className="block text-xs font-semibold text-emerald-800 uppercase mb-1">Collaborateur *</label>
                   <select
                     required
-                    value={knownCollaborators.includes(editingOrder.updated_by) ? editingOrder.updated_by : ''}
-                    onChange={(e) => setEditingOrder({ ...editingOrder, updated_by: e.target.value })}
+                    value={knownCollaborators.includes(editingOrder.updated_by) ? editingOrder.updated_by : editingOrder.updated_by ? '__CUSTOM__' : ''}
+                    onChange={(e) => {
+                      if (e.target.value === '__CUSTOM__') {
+                        const name = window.prompt('Prénom du collaborateur :', editingOrder.updated_by || '');
+                        if (name && name.trim()) setEditingOrder({ ...editingOrder, updated_by: name.trim() });
+                      } else {
+                        setEditingOrder({ ...editingOrder, updated_by: e.target.value });
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-emerald-400 bg-emerald-50/40 text-sm font-bold text-slate-900"
                   >
                     <option value="">-- Choisir --</option>
                     {knownCollaborators.map((name) => <option key={name} value={name}>{name}</option>)}
+                    <option value="__CUSTOM__">+ Saisir un autre prénom...</option>
                   </select>
                 </div>
               </div>
@@ -3089,24 +3548,1242 @@ export default function App() {
         </div>
       )}
 
-      {printDoc && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl overflow-hidden">
-            <div className="bg-slate-900 text-white px-5 py-3 flex justify-between print:hidden">
-              <span className="text-xs font-bold uppercase text-emerald-300">Aperçu Impression / PDF</span>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => window.print()} className="px-4 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer">Imprimer</button>
-                <button type="button" onClick={() => setPrintDoc(null)}><X className="w-4 h-4" /></button>
+      {editingFitting && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-start sm:items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <form
+            noValidate
+            onSubmit={handleSaveFitting}
+            className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 bg-white shrink-0">
+              <h3 className="text-lg font-bold text-slate-900">
+                {isNewFitting
+                  ? editingFitting.event_kind === 'demonstration'
+                    ? 'Nouvelle Journée Démo'
+                    : 'Nouveau Fitting'
+                  : `${editingFitting.event_kind === 'demonstration' ? 'Journée Démo' : 'Fitting'} · ${editingFitting.client}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingFitting(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-6 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Type</label>
+                  <select
+                    value={editingFitting.event_kind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value;
+                      setEditingFitting({
+                        ...editingFitting,
+                        event_kind: nextKind,
+                        demoSlots:
+                          nextKind === 'demonstration' && (!editingFitting.demoSlots || editingFitting.demoSlots.length === 0)
+                            ? FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }))
+                            : editingFitting.demoSlots
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                  >
+                    <option value="fitting">Fitting</option>
+                    <option value="demonstration">Journée Démo</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={editingFitting.date}
+                    onChange={(e) => setEditingFitting({ ...editingFitting, date: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
+                    {editingFitting.event_kind === 'demonstration' ? 'Plage horaire' : 'Créneau'}
+                  </label>
+                  {editingFitting.event_kind === 'demonstration' ? (
+                    <input
+                      type="text"
+                      value={editingFitting.time_slot || '10:00 - 18:00'}
+                      onChange={(e) => setEditingFitting({ ...editingFitting, time_slot: e.target.value })}
+                      placeholder="Ex. 10:00 - 18:00"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  ) : (
+                    <select
+                      value={editingFitting.time_slot || ''}
+                      onChange={(e) => setEditingFitting({ ...editingFitting, time_slot: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                    >
+                      <option value="">-- Choisir --</option>
+                      {FITTING_SLOTS.map((slot) => (
+                        <option key={slot} value={slot}>
+                          {slot}
+                        </option>
+                      ))}
+                      {editingFitting.time_slot && !FITTING_SLOTS.includes(editingFitting.time_slot) && (
+                        <option value={editingFitting.time_slot}>{editingFitting.time_slot}</option>
+                      )}
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
+                    {editingFitting.event_kind === 'demonstration' ? 'Événement / Marque *' : 'Client *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingFitting.client}
+                    onChange={(e) => setEditingFitting({ ...editingFitting, client: e.target.value })}
+                    placeholder={editingFitting.event_kind === 'demonstration' ? 'Ex. Journée Démo Ping' : 'NOM Prénom'}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-emerald-800 uppercase mb-1">
+                    Fitter / Collaborateur
+                  </label>
+                  <select
+                    value={knownCollaborators.includes(editingFitting.fitter) ? editingFitting.fitter : ''}
+                    onChange={(e) => setEditingFitting({ ...editingFitting, fitter: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-400 bg-emerald-50/40 text-sm font-bold text-slate-900"
+                  >
+                    <option value="">-- Choisir --</option>
+                    {knownCollaborators.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Statut</label>
+                  <select
+                    value={editingFitting.status}
+                    onChange={(e) => setEditingFitting({ ...editingFitting, status: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                  >
+                    {FITTING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {editingFitting.event_kind === 'fitting' ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Téléphone</label>
+                      <input
+                        type="tel"
+                        value={editingFitting.phone || ''}
+                        onChange={(e) => setEditingFitting({ ...editingFitting, phone: e.target.value })}
+                        placeholder="06..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">E-mail</label>
+                      <input
+                        type="email"
+                        value={editingFitting.email || ''}
+                        onChange={(e) => setEditingFitting({ ...editingFitting, email: e.target.value })}
+                        placeholder="client@exemple.fr"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Type de séance / Compartiment du sac</label>
+                      <select
+                        value={publicForm.club_type}
+                        onChange={(e) => setPublicForm({ ...publicForm, club_type: e.target.value })}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                      >
+                        <optgroup label="Formats de séance TrackMan">
+                          {FITTING_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                        </optgroup>
+                        <optgroup label="Compartiments du sac">
+                          {BAG_COMPARTMENTS.map((comp) => <option key={comp} value={comp}>{comp}</option>)}
+                        </optgroup>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold uppercase text-slate-600 mb-1">
+                        Marque de clubs souhaitée
+                      </label>
+                      <select
+                        value={publicForm.brands?.[0] || 'Aucune préférence'}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPublicForm({
+                            ...publicForm,
+                            brands: val === 'Aucune préférence' ? [] : [val]
+                          });
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                      >
+                        <option value="Aucune préférence">Aucune préférence / Multi-marques</option>
+                        {[...CLUB_BRANDS].sort((a, b) => a.localeCompare(b, 'fr')).map((brand) => (
+                          <option key={brand} value={brand}>
+                            {brand}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <Wrench className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Tests effectués & Configuration retenue</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingFitting({
+                            ...editingFitting,
+                            tests: [
+                              ...(editingFitting.tests || []),
+                              { club: '', shaft: '', flex: '', length: '', grip: '', comment: '', retained: false }
+                            ]
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-emerald-800 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        + Ajouter un test
+                      </button>
+                    </div>
+
+                    {(editingFitting.tests || []).length === 0 && (
+                      <div className="text-[11px] text-slate-400">
+                        Ajoutez les clubs/shafts testés pendant la séance pour pouvoir basculer vers un Devis ou une Commande.
+                      </div>
+                    )}
+
+                    {(editingFitting.tests || []).map((test, idx) => (
+                      <div key={idx} className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-1.5 font-bold text-emerald-800 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(test.retained)}
+                              onChange={(e) => {
+                                const next = [...(editingFitting.tests || [])];
+                                next[idx] = { ...next[idx], retained: e.target.checked };
+                                setEditingFitting({ ...editingFitting, tests: next });
+                              }}
+                              className="accent-emerald-700"
+                            />
+                            <span>Config retenue</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (editingFitting.tests || []).filter((_, i) => i !== idx);
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="text-rose-600 font-bold hover:underline cursor-pointer"
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Club testé (ex. G430 Max 10.5°)"
+                            value={test.club}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], club: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Shaft"
+                            value={test.shaft}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], shaft: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Flex (R/S/X...)"
+                            value={test.flex}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], flex: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            placeholder="Longueur / Lie"
+                            value={test.length}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], length: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Grip"
+                            value={test.grip}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], grip: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Avis / résultat"
+                            value={test.comment}
+                            onChange={(e) => {
+                              const next = [...(editingFitting.tests || [])];
+                              next[idx] = { ...next[idx], comment: e.target.value };
+                              setEditingFitting({ ...editingFitting, tests: next });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Planning des créneaux — Journée Démo</span>
+                  </div>
+                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                    {(editingFitting.demoSlots && editingFitting.demoSlots.length > 0
+                      ? editingFitting.demoSlots
+                      : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }))
+                    ).map((slot, idx) => (
+                      <div
+                        key={slot.time}
+                        className="grid grid-cols-12 gap-2 items-center bg-white p-2.5 rounded-xl border border-amber-200 text-xs"
+                      >
+                        <div className="col-span-1 font-black text-amber-900 text-center">{slot.time}</div>
+                        <input
+                          type="text"
+                          placeholder="Nom & Prénom"
+                          value={slot.name}
+                          onChange={(e) => {
+                            const list =
+                              editingFitting.demoSlots && editingFitting.demoSlots.length > 0
+                                ? [...editingFitting.demoSlots]
+                                : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }));
+                            list[idx] = { ...list[idx], name: e.target.value };
+                            setEditingFitting({ ...editingFitting, demoSlots: list });
+                          }}
+                          className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300"
+                        />
+                        <input
+                          type="tel"
+                          placeholder="Tél."
+                          value={slot.phone}
+                          onChange={(e) => {
+                            const list =
+                              editingFitting.demoSlots && editingFitting.demoSlots.length > 0
+                                ? [...editingFitting.demoSlots]
+                                : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }));
+                            list[idx] = { ...list[idx], phone: e.target.value };
+                            setEditingFitting({ ...editingFitting, demoSlots: list });
+                          }}
+                          className="col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300"
+                        />
+                        <input
+                          type="email"
+                          placeholder="E-mail"
+                          value={slot.email || ''}
+                          onChange={(e) => {
+                            const list =
+                              editingFitting.demoSlots && editingFitting.demoSlots.length > 0
+                                ? [...editingFitting.demoSlots]
+                                : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }));
+                            list[idx] = { ...list[idx], email: e.target.value };
+                            setEditingFitting({ ...editingFitting, demoSlots: list });
+                          }}
+                          className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Club / note"
+                          value={slot.note}
+                          onChange={(e) => {
+                            const list =
+                              editingFitting.demoSlots && editingFitting.demoSlots.length > 0
+                                ? [...editingFitting.demoSlots]
+                                : FITTING_SLOTS.map((time) => ({ time, name: '', phone: '', email: '', note: '' }));
+                            list[idx] = { ...list[idx], note: e.target.value };
+                            setEditingFitting({ ...editingFitting, demoSlots: list });
+                          }}
+                          className="col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
+                  Observations générales
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingFitting.notes || ''}
+                  onChange={(e) => setEditingFitting({ ...editingFitting, notes: e.target.value })}
+                  placeholder="Remarques client, vitesse de swing, index, besoins..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                <div className="flex gap-2">
+                  {!isNewFitting && editingFitting.event_kind !== 'demonstration' && editingFitting.status !== 'Converti en commande' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleConvertFittingToOrder(editingFitting, 'Devis client')}
+                        className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Convertir en Devis
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleConvertFittingToOrder(editingFitting, 'Commande')}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Convertir en Commande
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFitting(null)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Enregistrer
+                  </button>
+                </div>
               </div>
             </div>
-            <div className="p-8 space-y-4 text-xs">
-              <div className="font-black text-lg text-emerald-950">{printDoc.data.client} — {printDoc.data.product}</div>
-              <div>Date : {printDoc.data.date} · Statut : {printDoc.data.status}</div>
-              {printDoc.data.notes && <div className="p-3 bg-amber-50 border rounded-xl"><strong>Observations :</strong> {printDoc.data.notes}</div>}
+          </form>
+        </div>
+      )}
+
+      {editingConsignment && (() => {
+        const split = computeConsignmentSplit(toCents(editingConsignment.salePriceEur));
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSaveConsignment}
+              className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 my-8"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <h3 className="text-lg font-bold text-slate-900">
+                  {isNewConsignment ? 'Nouveau dépôt-vente' : `Dépôt-vente · ${editingConsignment.client}`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingConsignment(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Déposant *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingConsignment.client}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, client: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Statut</label>
+                  <select
+                    value={editingConsignment.status}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, status: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                  >
+                    {CONSIGNMENT_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Téléphone</label>
+                  <input
+                    type="tel"
+                    value={editingConsignment.phone || ''}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, phone: e.target.value })}
+                    placeholder="06..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">E-mail</label>
+                  <input
+                    type="email"
+                    value={editingConsignment.email || ''}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, email: e.target.value })}
+                    placeholder="client@exemple.fr"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Marque</label>
+                  <select
+                    value={editingConsignment.brand}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, brand: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    {availableSuppliers.map((sup) => (
+                      <option key={sup} value={sup}>
+                        {sup}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Matériel *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingConsignment.product}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, product: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">État du produit</label>
+                  <select
+                    value={editingConsignment.condition || 'Très bon état'}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, condition: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="Comme neuf">Comme neuf</option>
+                    <option value="Excellent état">Excellent état</option>
+                    <option value="Très bon état">Très bon état</option>
+                    <option value="Bon état">Bon état</option>
+                    <option value="État d'usage">État d'usage</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Prix Vente Public (€)</label>
+                  <input
+                    type="text"
+                    value={editingConsignment.salePriceEur}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, salePriceEur: e.target.value })}
+                    placeholder="Ex. 250.00"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Mode reversement</label>
+                  <select
+                    value={editingConsignment.payout_method}
+                    onChange={(e) => setEditingConsignment({ ...editingConsignment, payout_method: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="Avoir magasin">Avoir magasin</option>
+                    <option value="Virement bancaire">Virement bancaire</option>
+                    <option value="Espèces">Espèces</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">
+                  Observations / Détails techniques
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingConsignment.notes || ''}
+                  onChange={(e) => setEditingConsignment({ ...editingConsignment, notes: e.target.value })}
+                  placeholder="Shaft, flex, grip, housse incluse, rayures..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                />
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span>Commission ({split.rateLabel}, arrondie à l'euro supérieur) :</span>
+                  <strong className="text-emerald-900">{formatEur(split.commissionCents)}</strong>
+                </div>
+                <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-1 border-t border-emerald-200">
+                  <span>Net reversé au client :</span>
+                  <span>{formatEur(split.clientPayoutCents)}</span>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditingConsignment(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  Enregistrer
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
+
+      {creditModalClient && (() => {
+        const summary = getClientCreditSummary(creditModalClient);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 my-8">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Cagnotte Dépôt-Vente · {summary.normName}</h3>
+                  <p className="text-xs text-slate-500">Crédit magasin partagé multi-postes (Supabase)</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCreditModalClient(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Cumul Ventes</div>
+                  <div className="text-sm font-extrabold text-slate-900 mt-0.5">{formatEur(summary.earnedCents)}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                  <div className="text-[10px] font-bold uppercase text-amber-700">Déjà Utilisé</div>
+                  <div className="text-sm font-extrabold text-amber-900 mt-0.5">{formatEur(summary.usedCents)}</div>
+                </div>
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">Solde Dispo</div>
+                  <div className="text-sm font-extrabold text-emerald-900 mt-0.5">{formatEur(summary.balanceCents)}</div>
+                </div>
+              </div>
+
+              <form onSubmit={handleAddCreditDebit} className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold text-slate-600 uppercase mb-1">Montant à déduire (€)</label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={creditDebitEur}
+                      onChange={(e) => setCreditDebitEur(e.target.value)}
+                      placeholder="Ex. 50.00"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 uppercase mb-1">Motif / Ticket</label>
+                    <input
+                      type="text"
+                      value={creditDebitNote}
+                      onChange={(e) => setCreditDebitNote(e.target.value)}
+                      placeholder="Ex. Achat balles / Regripping"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-bold cursor-pointer"
+                >
+                  Déduire de la cagnotte
+                </button>
+              </form>
+
+              {summary.usages.length > 0 && (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto border-t border-slate-100 pt-3 text-xs">
+                  <div className="font-bold text-slate-500 uppercase text-[10px]">Historique des débits</div>
+                  {summary.usages.map((u) => (
+                    <div key={u.id} className="flex items-center justify-between py-1 border-b border-slate-50">
+                      <div>
+                        <span className="font-semibold text-slate-800">{u.note}</span>
+                        <span className="text-slate-400 ml-2">({u.date} · {u.by})</span>
+                      </div>
+                      <span className="font-bold text-rose-700">- {formatEur(u.amountCents)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {editingLoan && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveLoan}
+            className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-lg font-bold text-slate-900">
+                {isNewLoan ? 'Nouveau prêt de matériel démo' : `Prêt matériel · ${editingLoan.client}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingLoan(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Statut</label>
+                <select
+                  value={editingLoan.status}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, status: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                >
+                  <option value="Prêté en cours">Prêté en cours</option>
+                  <option value="Restitué">Restitué</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Date sortie</label>
+                <input
+                  type="date"
+                  value={editingLoan.date_out}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, date_out: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Retour prévu</label>
+                <input
+                  type="date"
+                  value={editingLoan.date_due}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, date_due: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Client *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingLoan.client}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, client: e.target.value })}
+                  placeholder="NOM Prénom"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Téléphone</label>
+                <input
+                  type="tel"
+                  value={editingLoan.phone}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, phone: e.target.value })}
+                  placeholder="06..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Marque</label>
+                <select
+                  value={editingLoan.brand}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, brand: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                >
+                  {availableSuppliers.map((sup) => (
+                    <option key={sup} value={sup}>
+                      {sup}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Matériel prêté *</label>
+                <input
+                  type="text"
+                  required
+                  value={editingLoan.product}
+                  onChange={(e) => setEditingLoan({ ...editingLoan, product: e.target.value })}
+                  placeholder="Ex. DRIVER PING G430 MAX 10K 10.5°"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingLoan(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Enregistrer le prêt
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editingTransfer && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveTransfer}
+            className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-lg font-bold text-slate-900">
+                {isNewTransfer ? 'Nouveau transfert inter-magasin' : 'Modifier le transfert'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTransfer(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Magasin expéditeur</label>
+                <select
+                  value={editingTransfer.from_store_id}
+                  onChange={(e) => setEditingTransfer({ ...editingTransfer, from_store_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                >
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Magasin destinataire</label>
+                <select
+                  value={editingTransfer.to_store_id}
+                  onChange={(e) => setEditingTransfer({ ...editingTransfer, to_store_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                >
+                  {stores.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Statut</label>
+                <select
+                  value={editingTransfer.status}
+                  onChange={(e) => setEditingTransfer({ ...editingTransfer, status: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold"
+                >
+                  {TRANSFER_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Marque</label>
+                <select
+                  value={editingTransfer.brand}
+                  onChange={(e) => setEditingTransfer({ ...editingTransfer, brand: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                >
+                  {availableSuppliers.map((sup) => (
+                    <option key={sup} value={sup}>
+                      {sup}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">N° Suivi Colis</label>
+                <input
+                  type="text"
+                  value={editingTransfer.tracking_number || ''}
+                  onChange={(e) => setEditingTransfer({ ...editingTransfer, tracking_number: e.target.value })}
+                  placeholder="Colissimo / Chronopost"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 uppercase mb-1">Désignation produit *</label>
+              <input
+                type="text"
+                required
+                value={editingTransfer.product}
+                onChange={(e) => setEditingTransfer({ ...editingTransfer, product: e.target.value })}
+                placeholder="Ex. WEDGE VOKEY SM10 56° TOUR CHROME"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingTransfer(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Enregistrer le transfert
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showFittingPricingModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 my-8">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-lg font-bold text-slate-900">Tarifs & Paiement Fitting par magasin</h3>
+              <button
+                type="button"
+                onClick={() => setShowFittingPricingModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-2.5 max-h-96 overflow-y-auto text-xs">
+              {(stores.length > 0 ? stores : NETWORK_STORES).map((st) => {
+                const pol = storeFittingPolicies[st.id] || { isPaid: false, priceEur: 0, deductible: true, paymentUrl: '' };
+                return (
+                  <div key={st.id} className="p-3 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="font-bold text-slate-900">{st.name}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={pol.isPaid}
+                          onChange={(e) => {
+                            const next = { ...storeFittingPolicies, [st.id]: { ...pol, isPaid: e.target.checked } };
+                            setStoreFittingPolicies(next);
+                            saveSharedSetting('store_fitting_policies', next);
+                          }}
+                        />
+                        <span>Payant</span>
+                      </label>
+                      <input
+                        type="number"
+                        value={pol.priceEur}
+                        onChange={(e) => {
+                          const next = { ...storeFittingPolicies, [st.id]: { ...pol, priceEur: Number(e.target.value) || 0 } };
+                          setStoreFittingPolicies(next);
+                          saveSharedSetting('store_fitting_policies', next);
+                        }}
+                        className="w-20 px-2 py-1 rounded-lg border border-slate-300"
+                      />
+                      <span>€</span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
       )}
+
+      {printDoc && (() => {
+        const docStore = stores.find((s) => s.id === printDoc.data.store_id) || activeStoreObject || NETWORK_STORES[0];
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4 overflow-y-auto">
+            <div className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+              <div className="bg-slate-900 text-white px-5 py-3 flex items-center justify-between print:hidden">
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  Aperçu Document Imprimable / PDF
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Imprimer / Enregistrer PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintDoc(null)}
+                    className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-8 space-y-6 text-slate-900" id="usgolf-printable-sheet">
+                <div className="flex items-start justify-between border-b-2 border-emerald-900 pb-4">
+                  <div>
+                    <div className="text-xl font-black tracking-tight text-emerald-950">{docStore?.name || 'US Golf France'}</div>
+                    <div className="text-xs text-slate-500">{docStore?.city} · Spécialiste Matériel, Fitting & Atelier Golf</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-sm font-extrabold uppercase text-emerald-900">
+                      {printDoc.type === 'consignment_label'
+                        ? 'Étiquette Prix Vitrine'
+                        : printDoc.type === 'consignment'
+                        ? 'Reçu de Dépôt-Vente'
+                        : printDoc.type === 'label'
+                        ? 'Fiche Atelier / SAV'
+                        : printDoc.data.kind === 'Devis client'
+                        ? 'Devis Client'
+                        : printDoc.data.kind === 'SAV'
+                        ? 'Récépissé SAV'
+                        : 'Bon de Commande Client'}
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">Date : {printDoc.data.date}</div>
+                  </div>
+                </div>
+
+                {printDoc.type === 'consignment_label' ? (() => {
+                  const rawSaleCents = printDoc.data.salePriceEur
+                    ? toCents(printDoc.data.salePriceEur)
+                    : Number(printDoc.data.sale_price) || 0;
+                  return (
+                    <div className="max-w-sm mx-auto border-2 border-dashed border-slate-400 rounded-2xl p-6 text-center space-y-3">
+                      <div className="text-[11px] font-bold uppercase tracking-widest text-emerald-800">
+                        Occasion · Dépôt-Vente
+                      </div>
+                      <div className="text-lg font-black text-slate-900">{printDoc.data.brand}</div>
+                      <div className="text-sm font-bold text-slate-800">{printDoc.data.product}</div>
+                      <div className="text-xs text-slate-600">
+                        État : <strong>{printDoc.data.condition || 'Très bon état'}</strong>
+                      </div>
+                      {printDoc.data.notes && (
+                        <div className="text-[11px] text-slate-500 italic">{printDoc.data.notes}</div>
+                      )}
+                      <div className="text-3xl font-black text-emerald-900 pt-2 border-t border-slate-200">
+                        {formatEur(rawSaleCents)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono">
+                        Déposé le {printDoc.data.date} · {docStore?.city || 'US Golf'}
+                      </div>
+                    </div>
+                  );
+                })() : printDoc.type === 'consignment' ? (() => {
+                  const rawSaleCents = printDoc.data.salePriceEur
+                    ? toCents(printDoc.data.salePriceEur)
+                    : Number(printDoc.data.sale_price) || 0;
+                  const split = computeConsignmentSplit(rawSaleCents);
+                  return (
+                    <div className="space-y-4">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-300 text-slate-500 uppercase">
+                            <th className="py-2">Matériel déposé</th>
+                            <th className="py-2">Marque</th>
+                            <th className="py-2">État</th>
+                            <th className="py-2 text-right">Prix Vente Public</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr className="border-b border-slate-200">
+                            <td className="py-3 font-bold text-sm">{printDoc.data.product}</td>
+                            <td className="py-3">{printDoc.data.brand}</td>
+                            <td className="py-3">{printDoc.data.condition}</td>
+                            <td className="py-3 text-right font-bold text-sm">{formatEur(split.salePriceCents)}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-1.5 text-xs">
+                        <div className="flex justify-between">
+                          <span>Prix de vente convenu TTC :</span>
+                          <strong>{formatEur(split.salePriceCents)}</strong>
+                        </div>
+                        <div className="flex justify-between text-emerald-900">
+                          <span>Commission US Golf ({split.rateLabel}, arrondie à l'euro supérieur) :</span>
+                          <strong>- {formatEur(split.commissionCents)}</strong>
+                        </div>
+                        <div className="flex justify-between text-base font-extrabold text-slate-900 pt-2 border-t border-emerald-200">
+                          <span>Net à reverser au déposant ({printDoc.data.payout_method}) :</span>
+                          <span>{formatEur(split.clientPayoutCents)}</span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-6 pt-6 text-xs text-slate-600">
+                        <div className="border-t border-slate-300 pt-2">Signature du déposant (Bon pour accord)</div>
+                        <div className="border-t border-slate-300 pt-2 text-right">Cachet & Signature US Golf</div>
+                      </div>
+                    </div>
+                  );
+                })() : (
+                  <div className="space-y-4">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-300 text-slate-500 uppercase">
+                          <th className="py-2">Désignation & Spécifications</th>
+                          <th className="py-2">Marque</th>
+                          <th className="py-2 text-right">Montant TTC</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr className="border-b border-slate-200">
+                          <td className="py-3">
+                            <div className="font-bold text-sm">{printDoc.data.product}</div>
+                            {Array.isArray(printDoc.data.items) && printDoc.data.items.length > 0 && (
+                              <ul className="mt-1.5 space-y-1 text-slate-600">
+                                {printDoc.data.items.map((it, i) => {
+                                  const specs = it.fit
+                                    ? Object.entries(it.fit)
+                                        .filter(([, v]) => v)
+                                        .map(([k, v]) => `${k}: ${v}`)
+                                        .join(' · ')
+                                    : '';
+                                  return (
+                                    <li key={i}>
+                                      • {it.ean ? `[EAN/Réf: ${it.ean}] ` : ''}{it.name} {specs ? `(${specs})` : ''}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </td>
+                          <td className="py-3 align-top">{printDoc.data.supplier}</td>
+                          <td className="py-3 align-top text-right font-bold text-sm">
+                            {formatEur(
+                              printDoc.data.totalEur !== undefined
+                                ? toCents(printDoc.data.totalEur)
+                                : printDoc.data.total
+                            )}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+
+                    {printDoc.type === 'order' && (() => {
+                      const totCents =
+                        printDoc.data.totalEur !== undefined
+                          ? toCents(printDoc.data.totalEur)
+                          : Number(printDoc.data.total) || 0;
+                      const depCents =
+                        printDoc.data.depositEur !== undefined
+                          ? toCents(printDoc.data.depositEur)
+                          : Number(printDoc.data.deposit) || 0;
+                      const dueCents = Math.max(0, totCents - depCents);
+
+                      return (
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-1.5 text-xs">
+                          <div className="flex justify-between">
+                            <span>Total TTC Net :</span>
+                            <strong>{formatEur(totCents)}</strong>
+                          </div>
+                          <div className="flex justify-between text-emerald-800">
+                            <span>Acompte versé :</span>
+                            <strong>{formatEur(depCents)}</strong>
+                          </div>
+                          <div className="flex justify-between text-base font-extrabold text-slate-900 pt-2 border-t border-slate-200">
+                            <span>Reste à régler au retrait :</span>
+                            <span>{formatEur(dueCents)}</span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {printDoc.data.notes && (
+                      <div className="text-xs bg-amber-50/60 border border-amber-200 rounded-xl p-3">
+                        <strong>Observations :</strong> {printDoc.data.notes}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
